@@ -1,0 +1,433 @@
+import { randomUUID } from "node:crypto";
+import type { SpokeWrite } from "./spoke-commit.js";
+import { TurnError } from "./failure.js";
+import { stripKeepParam } from "./tool-offload.js";
+import { runToolObservers, type Owned, type ToolGateHook, type ToolObserveHook } from "./hooks.js";
+import type { AgentStore, Clock, HookErrorInfo, PromptResolver, ToolCall, ToolConfirmation, ToolContext, ToolDefinition, ToolGrant, ToolResult, ToolSpec, TurnEvent, TurnEventView, TurnKindDeclaration } from "./types.js";
+import type { ConfirmRequest, ToolAuxiliaryBlockReason, ToolAuxiliaryRequest, ToolAuxiliaryResult } from "./types.js";
+import type { AgentPlugs, ExternalToolRequest, TurnMaxRoundsInput } from "./types.js";
+
+type Prompts = PromptResolver & { placeholders(key: string): string[] | undefined };
+interface OwnedTool { tool: ToolDefinition; owner: string }
+
+export interface ProjectedTool extends OwnedTool {
+  hasKeepParameter?: true;
+  source: "default" | "borrowed";
+  // 门面工具本类回合开放的动作，按登记顺序。
+  actions?: string[];
+  limit?: number;
+}
+
+export interface TurnKindPlan {
+  allowEmptyReply?: true;
+  tools: Map<string, ProjectedTool>;
+  // 启动时拼好，回合里只读。
+  specs: ToolSpec[];
+  maxToolRounds: number;
+}
+
+export function resolveMaxToolRounds(baseline: number, read: AgentPlugs["readMaxToolRounds"],
+  input: TurnMaxRoundsInput): number {
+  try {
+    const value = read?.(input);
+    if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  } catch { /* 读取覆盖失败不应打断当前任务，沿用回合种类原值。 */ }
+  return baseline;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const positiveInteger = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 1;
+const failure = (content: string): ToolResult => ({ content, isError: true });
+
+function checkTool({ tool, owner }: OwnedTool, prompts: Prompts, kinds: ReadonlySet<string>): void {
+  const where = `工具 ${tool.name}（机制 ${owner}）`;
+  if (!Array.isArray(tool.turnKinds)) throw new Error(`${where}：turnKinds 必须是数组，只供借用时写空数组`);
+  for (const kind of tool.turnKinds) if (!kinds.has(kind)) throw new Error(`${where}：回合种类未登记：${kind}`);
+  if (tool.actions === undefined) return;
+  const names = Object.keys(tool.actions);
+  if (!names.length) throw new Error(`${where}：actions 不能为空`);
+  const properties = isRecord(tool.parameters.properties) ? tool.parameters.properties : undefined;
+  if (!properties || !isRecord(properties.action)) throw new Error(`${where}：有 actions 时参数表里必须有 action`);
+  const placeholders = [...new Set(prompts.placeholders(tool.descriptionKey) ?? [])];
+  if (placeholders.join(",") !== "actions") throw new Error(`${where}：描述文案 ${tool.descriptionKey} 的占位符必须正好是 actions`);
+  for (const [name, action] of Object.entries(tool.actions)) {
+    const placeholdersOf = prompts.placeholders(action.descriptionKey);
+    if (!placeholdersOf) throw new Error(`${where}：动作 ${name} 的文案未登记：${action.descriptionKey}`);
+    if (placeholdersOf.length) throw new Error(`${where}：动作 ${name} 的文案 ${action.descriptionKey} 不能带占位符`);
+    for (const param of action.params ?? []) {
+      if (param === "action" || !Object.hasOwn(properties, param)) throw new Error(`${where}：动作 ${name} 的参数 ${param} 不在参数表里`);
+    }
+  }
+}
+
+function checkGrant(grant: ToolGrant, kind: string, tool: OwnedTool | undefined): void {
+  const where = `回合种类 ${kind} 的工具 ${grant.tool}`;
+  if (!tool) throw new Error(`${where} 没有装配`);
+  if (grant.actions !== undefined) {
+    if (!tool.tool.actions) throw new Error(`${where} 没有动作，不能写 actions`);
+    if (!Array.isArray(grant.actions) || !grant.actions.length) throw new Error(`${where}：actions 不能为空`);
+    const unknown = grant.actions.filter(action => !Object.hasOwn(tool.tool.actions ?? {}, action));
+    if (unknown.length) throw new Error(`${where}：动作未登记：${unknown.join("、")}`);
+  }
+  if (grant.limit !== undefined && !positiveInteger(grant.limit)) throw new Error(`${where}：limit 必须是正整数`);
+}
+
+// 门面工具：描述按开放的动作逐行拼，枚举换成子集，只给没开放动作用的参数去掉。
+function rawSpec(projected: ProjectedTool, prompts: PromptResolver): ToolSpec {
+  const { tool, actions } = projected;
+  if (!tool.actions || !actions) {
+    return {
+      name: tool.name,
+      description: prompts.get(tool.descriptionKey, tool.descriptionVariables),
+      parameters: tool.parameters,
+    };
+  }
+  const declared = tool.actions;
+  const lines = actions.map(action => `- ${prompts.get(declared[action].descriptionKey)}`).join("\n");
+  const kept = new Set(actions.flatMap(action => declared[action].params ?? []));
+  const dropped = new Set(Object.values(declared).flatMap(action => action.params ?? []).filter(param => !kept.has(param)));
+  const properties = Object.fromEntries(Object.entries(tool.parameters.properties as Record<string, unknown>).filter(([name]) => !dropped.has(name)));
+  properties.action = { ...(properties.action as Record<string, unknown>), enum: actions };
+  const parameters: Record<string, unknown> = { ...tool.parameters, properties };
+  if (Array.isArray(tool.parameters.required)) parameters.required = tool.parameters.required.filter(name => !dropped.has(name as string));
+  return { name: tool.name, description: prompts.get(tool.descriptionKey, { actions: lines }), parameters };
+}
+
+function spec(projected: ProjectedTool, prompts: PromptResolver): ToolSpec {
+  const result = rawSpec(projected, prompts);
+  if (!projected.hasKeepParameter) return result;
+  const properties = isRecord(result.parameters.properties) ? result.parameters.properties : {};
+  return { ...result, parameters: { ...result.parameters, properties: {
+    ...properties, keep: { type: "boolean", description: prompts.get("tools.keepParam") },
+  } } };
+}
+
+// 投影 = 工具自己声明的默认种类 + 回合种类点名的；顺序按登记顺序，各回合的相对顺序稳定。
+// 关掉的机制的工具从这一回合的表里去掉，含借来的；描述与参数表启动时已拼好，顺序不变。
+export function livePlan(
+  plan: TurnKindPlan, enabled: (mechanism: string) => boolean, event?: TurnEventView,
+): TurnKindPlan {
+  const entries = [...plan.tools.values()];
+  const eligible = entries.map(({ owner, tool }) => enabled(owner)
+    && (tool.available === undefined || (event !== undefined && tool.available(event) === true)));
+  if (eligible.every(Boolean)) return plan;
+  const tools = new Map<string, ProjectedTool>();
+  const specs: ToolSpec[] = [];
+  entries.forEach((item, index) => {
+    if (!eligible[index]) return;
+    tools.set(item.tool.name, item);
+    specs.push(plan.specs[index]);
+  });
+  return { ...plan, tools, specs };
+}
+
+export function planTurnKinds(
+  declared: Record<string, TurnKindDeclaration>, tools: OwnedTool[], prompts: Prompts,
+  defaultRounds: number, offload = false,
+): Map<string, TurnKindPlan> {
+  const kinds = new Set(Object.keys(declared));
+  for (const kind of kinds) if (!kind.trim()) throw new Error("回合种类的名字不能为空");
+  for (const tool of tools) checkTool(tool, prompts, kinds);
+  const byName = new Map(tools.map(item => [item.tool.name, item]));
+  const plans = new Map<string, TurnKindPlan>();
+  for (const [kind, declaration] of Object.entries(declared)) {
+    if (declaration.allowEmptyReply !== undefined && declaration.allowEmptyReply !== true) {
+      throw new Error(`回合种类 ${kind} 的 allowEmptyReply 必须为 true`);
+    }
+    if (declaration.maxToolRounds !== undefined && !positiveInteger(declaration.maxToolRounds)) throw new Error(`回合种类 ${kind} 的 maxToolRounds 必须是正整数`);
+    const grants = new Map<string, ToolGrant>();
+    for (const grant of declaration.tools ?? []) {
+      if (grants.has(grant.tool)) throw new Error(`回合种类 ${kind} 重复点名工具：${grant.tool}`);
+      checkGrant(grant, kind, byName.get(grant.tool));
+      grants.set(grant.tool, grant);
+    }
+    const projected = new Map<string, ProjectedTool>();
+    for (const item of tools) {
+      const grant = grants.get(item.tool.name);
+      if (!grant && !item.tool.turnKinds.includes(kind)) continue;
+      const all = item.tool.actions && Object.keys(item.tool.actions);
+      const actions = all && grant?.actions ? all.filter(action => grant.actions?.includes(action)) : all;
+      const source = item.tool.turnKinds.includes(kind) ? "default" as const : "borrowed" as const;
+      const properties = item.tool.parameters.properties;
+      // W08：归属看原schema，不能因为动作子集暂时藏掉业务keep就把它抢作核参数。
+      const hasKeepParameter = offload && !item.tool.disableKeepParameter
+        && !(properties && typeof properties === "object" && "keep" in properties);
+      projected.set(item.tool.name, {
+        ...item, source, ...(actions ? { actions } : {}),
+        ...(hasKeepParameter ? { hasKeepParameter: true } : {}),
+        ...(grant?.limit !== undefined ? { limit: grant.limit } : {}),
+      });
+    }
+    plans.set(kind, {
+      tools: projected, specs: [...projected.values()].map(item => spec(item, prompts)),
+      maxToolRounds: declaration.maxToolRounds ?? defaultRounds,
+      ...(declaration.allowEmptyReply ? { allowEmptyReply: true } : {}),
+    });
+  }
+  return plans;
+}
+
+export function narrowToolPlan(
+  plan: TurnKindPlan, prompts: PromptResolver, grants?: readonly ToolGrant[],
+): TurnKindPlan {
+  const byName = grants && new Map(grants.map(grant => [grant.tool, grant]));
+  const tools = new Map<string, ProjectedTool>();
+  for (const [name, entry] of plan.tools) {
+    const grant = byName?.get(name);
+    if (byName && !grant) continue;
+    if (!entry.actions && grant?.actions !== undefined) continue;
+    const actions = entry.actions && (grant
+      ? entry.actions.filter(action => grant.actions?.includes(action))
+      : entry.actions);
+    if (actions?.length === 0) continue;
+    // 回合外没有工具回执卸载，keep 只在工具本来就定义该参数时保留。
+    tools.set(name, { ...entry, actions, hasKeepParameter: undefined });
+  }
+  return { ...plan, tools, specs: [...tools.values()].map(entry => spec(entry, prompts)) };
+}
+
+export interface PipelineContext {
+  spokeWrites?: SpokeWrite[];
+  externalGuard?: ExternalToolRequest["guard"];
+  runAuxiliary?: (request: ToolAuxiliaryRequest, caller: string) => Promise<ToolAuxiliaryResult>;
+  onAuxiliaryBlocked?: (tool: string, reason: ToolAuxiliaryBlockReason) => void;
+  execution?: {
+    start(call: ToolCall): number;
+    finish(id: number, state: "returned" | "failed", result: unknown): void;
+  };
+  event: TurnEvent;
+  view: TurnEventView;
+  plan: TurnKindPlan;
+  context: ToolContext;
+  prompts: PromptResolver;
+  store: AgentStore;
+  clock: Clock;
+  onHookError?: (info: HookErrorInfo) => void;
+  // 只含本回合种类的，按 gateOrder 由外到内。
+  gates: Owned<ToolGateHook>[];
+  observers: Owned<ToolObserveHook>[];
+  // 只活在一个回合里，不落库。
+  state: { denied: boolean; counts: Map<string, number> };
+}
+
+// gate 是机制代码，返回值按 unknown 收窄。
+function readResult(raw: unknown): ToolResult | undefined {
+  // 块数组里的图片在整条管线之后统一校验，这里只看形状。
+  if (!isRecord(raw) || (typeof raw.content !== "string" && !Array.isArray(raw.content))) return undefined;
+  if (raw.isError !== undefined && typeof raw.isError !== "boolean") return undefined;
+  if (raw.keep !== undefined && raw.keep !== true) return undefined;
+  return raw as unknown as ToolResult;
+}
+
+function readConfirmation(raw: unknown): ToolConfirmation | undefined | "invalid" {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw) || typeof raw.describe !== "string") return "invalid";
+  if (raw.grantKey !== undefined && (typeof raw.grantKey !== "string" || !raw.grantKey.trim())) return "invalid";
+  return raw as unknown as ToolConfirmation;
+}
+
+const DECISIONS = new Set(["once", "always", "deny", "timeout", "interrupted", "undelivered"]);
+
+interface ToolExecution {
+  ran: boolean;
+  writes?: SpokeWrite[];
+  end?: ToolResult["end"];
+  currentTurnImages?: ToolResult["currentTurnImages"];
+}
+
+function toolReceipt(result: ToolResult): ToolResult {
+  if (!("currentTurnImages" in result)) return result;
+  const { currentTurnImages: _previews, ...receipt } = result;
+  return receipt;
+}
+
+async function executeTool(tool: ToolDefinition, args: unknown, p: PipelineContext,
+  writes: SpokeWrite[] | undefined): Promise<ToolResult> {
+  const run = p.runAuxiliary;
+  if (!run && !writes) return tool.execute(args, p.context);
+  const scope = new AbortController();
+  let pending: Promise<void> | undefined;
+  const context: ToolContext = {
+    ...p.context,
+    ...(writes ? { onSpokeCommit(write: SpokeWrite) {
+      if (scope.signal.aborted) throw new Error("只能在当前工具调用期间登记主回复提交回调");
+      writes.push(write);
+    } } : {}),
+    ...(run ? { runAuxiliary(request: ToolAuxiliaryRequest) {
+      if (scope.signal.aborted) return Promise.reject(new Error("辅助执行只能在当前工具执行期间调用"));
+      if (pending) return Promise.reject(new Error("同一工具的辅助执行必须串行"));
+      const signal = request.signal ? AbortSignal.any([scope.signal, request.signal]) : scope.signal;
+      const work = run({ ...request, signal }, tool.name);
+      const release = () => { pending = undefined; };
+      pending = work.then(release, release);
+      return work;
+    } } : {}),
+  };
+  Object.defineProperty(context, "acceptedInput", { enumerable: true, get: () => p.context.acceptedInput });
+  try { return await tool.execute(args, context); }
+  finally {
+    // 插件提前退出也不能留下仍持有父回合资源的节点。
+    scope.abort();
+    await pending;
+  }
+}
+
+function confirmRequest(
+  p: PipelineContext, call: ToolCall, args: unknown, confirmation: ToolConfirmation,
+): ConfirmRequest {
+  const { describe, grantKey } = confirmation;
+  const id = p.onAuxiliaryBlocked ? `${p.event.id}:aux:${randomUUID()}` : `${p.event.id}:${call.id}`;
+  return {
+    id,
+    conversation: p.event.conversation, tool: call.name, describe,
+    ...(grantKey !== undefined ? { grantKey } : {}),
+    ...(p.event.signal ? { signal: p.event.signal } : {}),
+    ...(p.onAuxiliaryBlocked ? { call: { id: call.id, name: call.name, args: structuredClone(args) } } : {}),
+  };
+}
+
+// 最里层：确认（看 gate 改过的参数）再执行。
+async function confirmAndExecute(
+  entry: ProjectedTool, call: ToolCall, args: unknown, p: PipelineContext, executed: ToolExecution,
+): Promise<ToolResult> {
+  p.event.signal?.throwIfAborted();
+  const { tool } = entry;
+  // next 里的新参数照样过动作检查。
+  if (entry.actions) {
+    const action = isRecord(args) ? args.action : undefined;
+    if (typeof action !== "string" || !entry.actions.includes(action)) {
+      return failure(p.prompts.get("tools.actionUnavailable", { name: tool.name, action: String(action), actions: entry.actions.join(" / ") }));
+    }
+  }
+  if (p.externalGuard && p.externalGuard(Object.freeze({
+    id: call.id, name: call.name, args: structuredClone(args),
+  })) !== true) {
+    return failure(p.prompts.get("tools.unknown", { name: call.name }));
+  }
+  if (tool.confirm) {
+    const block = (reason: ToolAuxiliaryBlockReason, message: string): ToolResult => {
+      p.onAuxiliaryBlocked?.(tool.name, reason);
+      return failure(message);
+    };
+    let confirmation: ToolConfirmation | undefined | "invalid";
+    try { confirmation = readConfirmation(tool.confirm(args)); }
+    catch (error) { return failure(errorText(error)); }
+    p.event.signal?.throwIfAborted();
+    if (confirmation === "invalid") return block("invalid", `工具 ${tool.name} 的确认声明不合法，本次操作未执行。`);
+    if (confirmation) {
+      const { describe, grantKey } = confirmation;
+      const permitted = grantKey !== undefined && p.store.listToolPermits().some(permit => permit.tool === tool.name && permit.key === grantKey);
+      if (!permitted) {
+        const confirmer = p.event.confirmer;
+        if (!confirmer) return block("unattended", p.prompts.get("tools.unattended", { describe }));
+        let decision: unknown;
+        try {
+          decision = await confirmer(confirmRequest(p, call, args, confirmation));
+        } catch (error) { decision = errorText(error); }
+        p.event.signal?.throwIfAborted();
+        // 确认器是外层实现：不认识的值一律按没执行（fail-closed）。
+        if (typeof decision !== "string" || !DECISIONS.has(decision)) {
+          return block("invalid", p.prompts.get("tools.confirmUnknown", { decision: String(decision), describe }));
+        }
+        if (decision === "deny") {
+          p.state.denied = true;
+          return block("deny", p.prompts.get("tools.confirmDenied", { describe }));
+        }
+        if (decision === "timeout") return block("timeout", p.prompts.get("tools.confirmTimeout", { describe }));
+        if (decision === "undelivered") {
+          return block("undelivered", p.prompts.get("tools.confirmUndelivered", { describe }));
+        }
+        if (decision === "interrupted") return block("interrupted", p.prompts.get("tools.interrupted"));
+        // 单条 upsert，不进整轮事务：这一轮失败了，用户点过的「总是允许」也算数。
+        if (decision === "always" && grantKey !== undefined) p.store.addToolPermit({ tool: tool.name, key: grantKey, grantedAt: p.clock.now() });
+      }
+    }
+  }
+  p.event.signal?.throwIfAborted();
+  const executionId = p.execution?.start({ ...call, args });
+  executed.ran = true;
+  try {
+    const writes: SpokeWrite[] | undefined = p.spokeWrites ? [] : undefined;
+    const output = await executeTool(tool, args, p, writes);
+    const result = toolReceipt(output);
+    executed.end = result.end;
+    if (!result.isError && !result.end) {
+      executed.writes = writes;
+      executed.currentTurnImages = output.currentTurnImages;
+    }
+    if (executionId !== undefined) p.execution?.finish(executionId, "returned", result);
+    return result;
+  } catch (error) {
+    executed.writes = undefined;
+    if (executionId !== undefined) p.execution?.finish(executionId, "failed", { error: errorText(error) });
+    return failure(errorText(error));
+  }
+}
+
+function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed: ToolExecution) {
+  const layer = async (index: number, args: unknown): Promise<ToolResult> => {
+    p.event.signal?.throwIfAborted();
+    if (index === p.gates.length) return confirmAndExecute(entry, call, args, p, executed);
+    const { hook, owner } = p.gates[index];
+    const by = { id: hook.id, mechanism: owner };
+    let used = false;
+    let raw: unknown;
+    try {
+      raw = await hook.run({
+        event: p.view,
+        call: Object.freeze({ id: call.id, name: call.name, args }),
+        ...(p.event.signal ? { signal: p.event.signal } : {}),
+        next: next => {
+          if (used) throw new Error("next 只能调用一次");
+          used = true;
+          return layer(index + 1, next === undefined ? args : next);
+        },
+      });
+    } catch (error) {
+      // 里层 gate 的错经 next 传上来：文字照旧带外层前缀，by 指向真正出错的那个。
+      throw new TurnError("mechanism", `aroundTool 钩子 ${hook.id} 出错：${errorText(error)}`, error instanceof TurnError && error.by ? error.by : by);
+    }
+    const result = readResult(raw);
+    // end 只能由 execute 带出：gate 加、改、去掉都不合法。
+    if (!result || result.end !== executed.end) throw new TurnError("mechanism", `aroundTool 钩子 ${hook.id} 的返回值不合法`, by);
+    return toolReceipt(result);
+  };
+  return layer(0, call.args);
+}
+
+// 一条执行管线：每个调用都产出一条结果；gate 抛错时整轮 failed。
+export async function runToolCall(call: ToolCall, p: PipelineContext): Promise<{
+  result: ToolResult;
+  entry?: ProjectedTool;
+  preview?: { images: NonNullable<ToolResult["currentTurnImages"]>; keep: boolean };
+}> {
+  const executed: ToolExecution = { ran: false };
+  const entry = p.plan.tools.get(call.name);
+  const stripped = entry?.hasKeepParameter ? stripKeepParam(call) : { call, keep: false };
+  call = stripped.call;
+  let result: ToolResult;
+  if (p.state.denied) result = failure(p.prompts.get("tools.deniedSkip"));
+  // 借用以外的工具，在这类回合里就是不存在。
+  else if (!entry) result = failure(p.prompts.get("tools.unknown", { name: call.name }));
+  else if (call.invalidArgs) result = failure(p.prompts.get("tools.invalidArgs", { name: call.name, error: call.invalidArgs.error, raw: call.invalidArgs.raw.slice(0, 500) }));
+  else {
+    const action = isRecord(call.args) ? call.args.action : undefined;
+    if (entry.actions && (typeof action !== "string" || !entry.actions.includes(action))) {
+      result = failure(p.prompts.get("tools.actionUnavailable", { name: call.name, action: String(action), actions: entry.actions.join(" / ") }));
+    } else {
+      const count = (p.state.counts.get(call.name) ?? 0) + 1;
+      p.state.counts.set(call.name, count);
+      if (entry.limit !== undefined && count > entry.limit) result = failure(p.prompts.get("tools.limitReached", { name: call.name, limit: entry.limit }));
+      else result = await wrap(entry, call, p, executed);
+    }
+  }
+  await runToolObservers(p.observers, { event: p.view, call: Object.freeze({ id: call.id, name: call.name, args: call.args }), result, ran: executed.ran }, p.onHookError);
+  if (stripped.keep && !result.isError) result = { ...result, keep: true };
+  const preview = !result.isError && executed.currentTurnImages !== undefined
+    ? { images: executed.currentTurnImages, keep: stripped.keep } : undefined;
+  if (!result.isError && !result.end && executed.writes) p.spokeWrites?.push(...executed.writes);
+  return { result, ...(entry ? { entry } : {}), ...(preview ? { preview } : {}) };
+}

@@ -1,0 +1,85 @@
+{
+  "name": "firekeeper-core",
+  "version": "0.1.0",
+  "description": "Composable TypeScript agent kernel for Node.js",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "llm",
+    "tool-calling",
+    "microkernel",
+    "typescript",
+    "nodejs"
+  ],
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syouro/firekeeper-core.git"
+  },
+  "bugs": {
+    "url": "https://github.com/syouro/firekeeper-core/issues"
+  },
+  "homepage": "https://github.com/syouro/firekeeper-core#readme",
+  "files": [
+    "dist/src",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./clock": {
+      "types": "./dist/src/clock.d.ts",
+      "import": "./dist/src/clock.js"
+    },
+    "./adapters/openai": {
+      "types": "./dist/src/adapters/openai-compatible.d.ts",
+      "import": "./dist/src/adapters/openai-compatible.js"
+    },
+    "./adapters/sqlite": {
+      "types": "./dist/src/adapters/sqlite.d.ts",
+      "import": "./dist/src/adapters/sqlite.js"
+    },
+    "./package.json": {
+      "types": "./package.json",
+      "import": "./package.json",
+      "default": "./package.json"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "croner": "10.0.1",
+    "openai": "6.38.0"
+  },
+  "peerDependencies": {
+    "better-sqlite3": "12.10.0"
+  },
+  "peerDependenciesMeta": {
+    "better-sqlite3": {
+      "optional": true
+    }
+  },
+  "overrides": {
+    "vitest": "4.1.12",
+    "vite": "8.3.4"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "25.9.0",
+    "better-sqlite3": "12.10.0",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}

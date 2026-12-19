@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DeepSeekModel, OpenAICompatibleModel } from "../src/adapters/openai-compatible.js";
+import type { Message, ModelPort } from "../src/types.js";
+
+afterEach(() => vi.unstubAllGlobals());
+
+function mockStream(deltas: unknown[], finishReason = "stop") {
+  const fetch = vi.fn(async () => new Response([
+    ...deltas.map(delta => `data: ${JSON.stringify({ id: "stream", model: "fake", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`),
+    `data: ${JSON.stringify({ id: "stream", model: "fake", choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage: { prompt_tokens: 11, completion_tokens: 4, prompt_cache_hit_tokens: 3 } })}\n\n`,
+    "data: [DONE]\n\n",
+  ].join(""), { headers: { "content-type": "text/event-stream" } }));
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+async function collect(model: ModelPort, messages: Message[] = [{ role: "user", content: "test" }]) {
+  const chunks = [];
+  for await (const chunk of model.stream({ messages, system: "synthetic system", tools: [{ name: "add", description: "resolved description", parameters: { type: "object" } }] })) chunks.push(chunk);
+  return chunks;
+}
+
+describe("协议适配", () => {
+  it("143 DeepSeek 三档思考强度随请求发送，默认 high，关闭思考省略参数", async () => {
+    const options = { apiKey: "synthetic-key", model: "synthetic-model" };
+    for (const reasoningEffort of [undefined, "low", "high", "max"] as const) {
+      for (const thinking of [false, true]) {
+        const fetch = mockStream([{ content: "ok" }]);
+        await collect(new DeepSeekModel({ ...options, thinking, reasoningEffort }));
+        const request = fetch.mock.calls[0] as unknown as [unknown, RequestInit];
+        const body = JSON.parse(String(request[1].body));
+        expect(body.thinking).toEqual({ type: thinking ? "enabled" : "disabled" });
+        if (thinking) expect(body.reasoning_effort).toBe(reasoningEffort ?? "high");
+        else expect(body).not.toHaveProperty("reasoning_effort");
+      }
+    }
+    for (const invalid of ["none", "minimal", "medium", "ultra", "xhigh", null]) {
+      expect(() => Reflect.construct(DeepSeekModel, [{ ...options, reasoningEffort: invalid }])).toThrow(TypeError);
+    }
+  });
+  it("OpenAI 协议显式转换工具配对，并保持已经解析好的描述", async () => {
+    const fetch = mockStream([{ content: "ok" }]);
+    const model = new OpenAICompatibleModel({ apiKey: "synthetic-key", model: "synthetic-model", baseURL: "https://synthetic.invalid/v1" });
+    await collect(model, [
+      { role: "assistant", content: "", toolCalls: [{ id: "a", name: "add", args: { a: 1, b: 2 } }] },
+      { role: "tool", content: "3", toolCallId: "a" },
+    ]);
+    const request = fetch.mock.calls[0] as unknown as [unknown, RequestInit];
+    const body = JSON.parse(String(request[1].body)) as Record<string, unknown>;
+    expect(body.messages).toEqual([
+      { role: "system", content: "synthetic system" },
+      { role: "assistant", content: "", tool_calls: [{ id: "a", type: "function", function: { name: "add", arguments: '{"a":1,"b":2}' } }] },
+      { role: "tool", content: "3", tool_call_id: "a" },
+    ]);
+    expect(body.tools).toEqual([{ type: "function", function: { name: "add", description: "resolved description", parameters: { type: "object" } } }]);
+    expect(body).not.toHaveProperty("thinking");
+  });
+
+  it("cacheBreaks 与 turnKind 均不进入 OpenAI 兼容请求体", async () => {
+    // 客户端在构造时取 fetch：每次换桩后新建一个。
+    const fresh = () => new OpenAICompatibleModel({ apiKey: "synthetic-key", model: "synthetic-model", baseURL: "https://synthetic.invalid/v1" });
+    const plain = mockStream([{ content: "ok" }]);
+    for await (const _ of fresh().stream({ messages: [{ role: "user", content: "x" }], system: "甲\n\n乙" })) { /* 读完 */ }
+    const withBreaks = mockStream([{ content: "ok" }]);
+    const annotated = {
+      messages: [{ role: "user" as const, content: "x" }], system: "甲\n\n乙", cacheBreaks: [3], turnKind: "chat",
+    };
+    for await (const _ of fresh().stream(annotated)) { /* 读完 */ }
+    const body = (fetch: typeof plain) => String((fetch.mock.calls[0] as unknown as [unknown, RequestInit])[1].body);
+    expect(body(withBreaks)).toBe(body(plain));
+  });
+
+  it("DeepSeek 扩展参数、思考回传、并行工具分片与用量一起贯通", async () => {
+    const fetch = mockStream([
+      { reasoning_content: "thought" },
+      { tool_calls: [{ index: 1, id: "second", function: { name: "add", arguments: '{"a":' } }, { index: 0, id: "first", function: { name: "add", arguments: '{"a":1,' } }] },
+      { tool_calls: [{ index: 0, function: { arguments: '"b":2}' } }, { index: 1, function: { arguments: '3,"b":4}' } }] },
+    ], "tool_calls");
+    const model = new DeepSeekModel({ apiKey: "synthetic-key", model: "deepseek-flash" });
+    const chunks = await collect(model, [{ role: "assistant", content: "", reasoningContent: "previous thought", toolCalls: [{ id: "previous", name: "add", args: {} }] }, { role: "tool", content: "0", toolCallId: "previous" }]);
+    expect(chunks.filter(chunk => chunk.type === "tool_call")).toEqual([
+      { type: "tool_call", call: { id: "first", name: "add", args: { a: 1, b: 2 } } },
+      { type: "tool_call", call: { id: "second", name: "add", args: { a: 3, b: 4 } } },
+    ]);
+    expect(chunks.at(-1)).toEqual({ type: "metadata", model: "fake", usage: { inputTokens: 11, outputTokens: 4, cacheHitTokens: 3 } });
+    const request = fetch.mock.calls[0] as unknown as [unknown, RequestInit];
+    const body = JSON.parse(String(request[1].body)) as { thinking: unknown; messages: Array<Record<string, unknown>> };
+    expect(body.thinking).toEqual({ type: "enabled" });
+    expect(body.messages[1].reasoning_content).toBe("previous thought");
+  });
+
+  it("非法 JSON 参数交回原文与错误，不让整轮失败", async () => {
+    mockStream([{ tool_calls: [{ index: 0, id: "bad", function: { name: "add", arguments: '{"a":1,}' } }] }], "tool_calls");
+    const calls = (await collect(new DeepSeekModel({ apiKey: "synthetic-key", model: "deepseek-flash" }))).filter(chunk => chunk.type === "tool_call");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ call: { id: "bad", name: "add", args: {}, invalidArgs: { raw: '{"a":1,}' } } });
+  });
+
+  it("截断的工具参数不会被当成成功回合", async () => {
+    mockStream([{ tool_calls: [{ index: 0, id: "cut", function: { name: "add", arguments: '{"a":' } }] }], "length");
+    await expect(collect(new DeepSeekModel({ apiKey: "synthetic-key", model: "deepseek-flash" }))).rejects.toThrow("模型响应未完成");
+  });
+});

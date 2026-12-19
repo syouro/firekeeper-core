@@ -1,0 +1,7 @@
+Firekeeper
+Copyright 2026 Firekeeper contributors
+
+Firekeeper includes code adapted from the Hearth project.
+Source comments in the public repository identify the adapted components.
+https://github.com/syouro/firekeeper-core
+External dependencies are distributed separately under their respective licenses.

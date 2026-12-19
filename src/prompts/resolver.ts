@@ -1,0 +1,104 @@
+import type { PromptEntry, PromptResolver } from "../types.js";
+import { DEFAULTS } from "./defaults.js";
+import { REGISTRY } from "./registry.js";
+
+function kernelPrompts(): PromptEntry[] {
+  const registered = new Set(REGISTRY.map(entry => entry.key));
+  for (const key of Object.keys(DEFAULTS)) {
+    if (!registered.has(key)) throw new Error(`提示词未登记：${key}`);
+  }
+  return REGISTRY.map(entry => {
+    const value = DEFAULTS[entry.key];
+    if (value === undefined) throw new Error(`提示词没有默认值：${entry.key}`);
+    return { ...entry, default: value };
+  });
+}
+
+const placeholder = /\{\{(\w+)\}\}/g;
+
+function placeholdersOf(text: string): string[] {
+  return [...new Set([...text.matchAll(placeholder)].map(match => match[1]))].sort();
+}
+
+function renderTemplate(key: string, value: string, variables: Record<string, string | number>): string {
+  return value.replace(placeholder, (_match, name: string) => {
+    if (variables[name] === undefined) throw new Error(`提示词 ${key} 缺少变量：${name}`);
+    return String(variables[name]);
+  });
+}
+
+// 页面层须保留所有登记变量；装配层仍允许有意省略变量。
+export function checkRuntimePrompt(value: string, variables: readonly string[]): boolean {
+  const declared = [...new Set(variables)].sort();
+  if (placeholdersOf(value).join(",") !== declared.join(",")) return false;
+  if (/\{\{|\}\}/.test(value.replace(placeholder, ""))) return false;
+  for (const match of value.matchAll(placeholder)) {
+    if (value[match.index - 1] === "{" || value[match.index + match[0].length] === "}") return false;
+  }
+  renderTemplate("runtime", value, Object.fromEntries(declared.map(name => [name, "x"])));
+  return true;
+}
+
+// mount 的返回值才提供完整文案集合，入口需先交给闭包、再绑定最终解析器。
+export function createPromptAccess(): { prompts: PromptResolver; bind(resolver: PromptResolver): void; fail(): void } {
+  let resolver: PromptResolver | undefined;
+  let failed = false;
+  const ready = (): PromptResolver => {
+    if (failed) throw new Error("文案解析器所属 agent 装配失败，不能使用");
+    if (!resolver) throw new Error("文案解析器尚未就绪，须等装配完成后使用");
+    return resolver;
+  };
+  return {
+    prompts: {
+      has: key => ready().has(key),
+      get: (key, variables) => ready().get(key, variables),
+    },
+    bind(value) { resolver = value; },
+    fail() { failed = true; resolver = undefined; },
+  };
+}
+
+// 每 agent 一个：核的文案加上机制登记的文案，agent 覆盖叠在最上面；角色层留到 Hearth 迁接时再加。
+// placeholders 只给核内部做装配校验，不进对外的 PromptResolver。
+export function createPromptResolver(
+  entries: PromptEntry[] = [],
+  overrides: Record<string, string> = {},
+  readOverride?: (key: string) => string | undefined,
+): PromptResolver & {
+  placeholders(key: string): string[] | undefined;
+  entries(): { entry: PromptEntry; overridden: boolean; value: string }[];
+} {
+  const registry = new Map<string, PromptEntry>();
+  for (const entry of [...kernelPrompts(), ...entries]) {
+    if (registry.has(entry.key)) throw new Error(`提示词重复登记：${entry.key}`);
+    const declared = [...new Set(entry.placeholders)].sort();
+    const used = placeholdersOf(entry.default);
+    if (declared.join(",") !== used.join(",")) throw new Error(`提示词 ${entry.key} 的 placeholders 与默认文案不一致：声明 [${declared.join(", ")}]，文案里是 [${used.join(", ")}]`);
+    registry.set(entry.key, entry);
+  }
+  // 覆盖里多出登记之外的占位符，启动时不暴露，要等每次取文案才抛错，回合会一直失败；少用占位符不出错，放行。
+  for (const [key, text] of Object.entries(overrides)) {
+    const entry = registry.get(key);
+    if (!entry) throw new Error(`覆盖的提示词未登记：${key}`);
+    const extra = placeholdersOf(text).filter(name => !entry.placeholders.includes(name));
+    if (extra.length) throw new Error(`覆盖的提示词 ${key} 用了未登记的占位符：${extra.join(", ")}（登记的是 [${entry.placeholders.join(", ")}]）`);
+  }
+  return {
+    has(key) { return registry.has(key); },
+    placeholders(key) { return registry.get(key)?.placeholders; },
+    // 核的在前，然后按登记顺序；value 是生效的模板，占位符不替换。
+    entries() {
+      return [...registry.values()].map(entry => {
+        const live = readOverride?.(entry.key);
+        const value = live ?? overrides[entry.key] ?? entry.default;
+        return { entry, overridden: live !== undefined || Object.hasOwn(overrides, entry.key), value };
+      });
+    },
+    get(key, variables = {}) {
+      const entry = registry.get(key);
+      if (!entry) throw new Error(`提示词未登记：${key}`);
+      const value = readOverride?.(key) ?? overrides[key] ?? entry.default;
+      return renderTemplate(key, value, variables);
+    },
+  };
+}

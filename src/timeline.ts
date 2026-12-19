@@ -1,0 +1,445 @@
+import { affixContent, checkUserParts, compressText, textOf } from "./images.js";
+import { TurnError } from "./failure.js";
+import { report } from "./hooks.js";
+import { elideToolMessages } from "./tool-offload.js";
+import { omitTextSignature } from "./model-signatures.js";
+import type { ModelViewItem, OffloadConfig } from "./types.js";
+import type { AppendToUserReading, HookErrorInfo, MessageKindInfo } from "./types.js";
+import type { StoredToolOutcome } from "./types.js";
+import type { AgentStore, AppendResult, Clock, Message, MessageAuthor, MessageKindDeclaration, MessageOrigin, MessageRow, ModelReading, PromptResolver, StoredRow, TimelineEntry, TimelineHandle, TimelineListOptions, TimelineReader } from "./types.js";
+
+interface KindRecord {
+  owner: string;
+  author: MessageAuthor;
+  seen: boolean;
+  role: Message["role"];
+  model: ModelReading;
+  becomes: Set<string>;
+}
+
+const KERNEL_OWNER = "kernel";
+const KERNEL_KINDS: Message["role"][] = ["user", "assistant", "tool"];
+const AUTHORS = new Set(["user", "agent", "system"]);
+const ROLES = new Set(["user", "assistant"]);
+const ORIGINS = new Set(["user", "self", "system"]);
+const LATEST_USER_PAGE = 32;
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function entry(row: StoredRow): TimelineEntry {
+  let payload: Message & { data?: unknown; prefix?: string; suffix?: string };
+  try { payload = JSON.parse(row.payload) as Message & { data?: unknown; prefix?: string; suffix?: string }; }
+  catch (error) { throw new Error(`时间线第 ${row.id} 行内容损坏：${message(error)}`); }
+  const { data, prefix, suffix, ...rest } = payload;
+  return {
+    id: row.id,
+    conversation: row.conversation,
+    kind: row.kind,
+    message: rest,
+    ...(data !== undefined ? { data } : {}),
+    ...(row.origin ? { origin: row.origin } : {}),
+    ...(row.onceKey !== undefined ? { onceKey: row.onceKey } : {}),
+    ...(typeof prefix === "string" ? { prefix } : {}),
+    ...(typeof suffix === "string" ? { suffix } : {}),
+    createdAt: row.createdAt,
+  };
+}
+
+function checkList(options: TimelineListOptions): void {
+  if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) throw new Error("limit 必须是正整数");
+  if (options.before !== undefined && !Number.isInteger(options.before)) throw new Error("before 必须是整数");
+  if (options.after !== undefined && !Number.isSafeInteger(options.after)) throw new Error("after 必须是安全整数");
+}
+
+function checkOrigin(origin: MessageOrigin | undefined): void {
+  if (!origin || !ORIGINS.has(origin.by)) throw new Error("origin.by 必须是 user / self / system");
+  if (typeof origin.source !== "string" || !origin.source.trim()) throw new Error("origin.source 不能为空");
+}
+
+export interface CompressRow {
+  entry: TimelineEntry;
+  seen: boolean;
+  excluded: boolean;
+  speaker: MessageAuthor | "tool";
+  // 给模型看的内容。
+  content: string;
+  userAnchor: boolean;
+  appendToUser: boolean;
+}
+
+// 投影、写入检查、retry与压缩共用这一个判定，机制user也能成为后续附加行的边界。
+function isUserAnchor(item: TimelineEntry, model: ModelReading | undefined): boolean {
+  return item.message.role === "user" && model?.as !== "exclude" && model?.as !== "appendToUser";
+}
+
+function adjacentGroups(entries: readonly TimelineEntry[]): TimelineEntry[][] {
+  const groups: TimelineEntry[][] = [];
+  for (const item of entries) {
+    const last = groups[groups.length - 1];
+    if (last?.[0].kind === item.kind) last.push(item);
+    else groups.push([item]);
+  }
+  return groups;
+}
+
+// 整轮落库与回合中途 fork 共用：第一条是本轮用户输入（原文），前后缀只挂在它上面。
+interface TurnRowOptions {
+  prefix?: string;
+  suffix?: string;
+  toolOutcomes?: readonly (StoredToolOutcome | undefined)[];
+}
+
+export function turnRows(messages: Message[], origin: MessageOrigin, affixes: TurnRowOptions = {}): MessageRow[] {
+  return messages.map((item, index) => {
+    const extra = index === 0 && item.role === "user"
+      ? { ...(affixes.prefix ? { prefix: affixes.prefix } : {}), ...(affixes.suffix ? { suffix: affixes.suffix } : {}) }
+      : {};
+    const toolOutcome = item.role === "tool" ? affixes.toolOutcomes?.[index] : undefined;
+    return { kind: item.role,
+      payload: JSON.stringify({ ...item, ...extra, ...(toolOutcome ? { data: { toolOutcome } } : {}) }), origin };
+  });
+}
+
+// 时间线写口：核的回合与机制都经这里落行；装配完成（seal）之前只能读。
+export class Timeline {
+  private kinds = new Map<string, KindRecord>(KERNEL_KINDS.map(role => [role, { owner: KERNEL_OWNER, author: role === "user" ? "user" : "agent", seen: true, role, model: { as: "raw" }, becomes: new Set() }]));
+  private prompts?: PromptResolver;
+
+  constructor(
+    private readonly store: AgentStore,
+    private readonly clock: Clock,
+    private readonly onError?: (info: HookErrorInfo) => void,
+  ) {}
+
+  // 装配校验也在这里做：种类登记要等所有机制 mount 完、文案解析器建好才能校验。
+  seal(declared: { kind: MessageKindDeclaration; owner: string }[], prompts: PromptResolver & { placeholders(key: string): string[] | undefined }): void {
+    const kinds = new Map(this.kinds);
+    for (const { kind, owner } of declared) {
+      const where = `机制 ${owner} 的消息种类 ${kind.id}`;
+      if (!kind.id.startsWith(`${owner}.`) || kind.id.length === owner.length + 1) throw new Error(`机制 ${owner} 的消息种类 id 必须以 ${owner}. 开头：${kind.id}`);
+      if (kinds.has(kind.id)) throw new Error(`消息种类重复登记：${kind.id}`);
+      if (!AUTHORS.has(kind.author)) throw new Error(`${where}：author 必须是 user / agent / system`);
+      if (!ROLES.has(kind.role)) throw new Error(`${where}：role 只能是 user 或 assistant`);
+      const model = kind.model ?? (kind.seen === false ? { as: "exclude" } : { as: "raw" });
+      if (kind.seen === false && model.as !== "exclude") throw new Error(`${where}：seen 为 false 时给模型看只能是 exclude`);
+      if (model.as === "wrap") {
+        const placeholders = prompts.placeholders(model.promptKey);
+        if (!placeholders) throw new Error(`${where}：外壳文案未登记：${model.promptKey}`);
+        if ([...new Set(placeholders)].join(",") !== "content") throw new Error(`${where}：外壳文案 ${model.promptKey} 的占位符必须正好是 content`);
+      }
+      if (model.as === "appendToUser") {
+        if (kind.author !== "system" || kind.role !== "user" || kind.seen === false) {
+          throw new Error(`${where}：appendToUser 必须是 system作者、user角色且seen为true`);
+        }
+        if (typeof model.render !== "function") throw new Error(`${where}：appendToUser.render 必须是函数`);
+      }
+      kinds.set(kind.id, { owner, author: kind.author, seen: kind.seen !== false, role: kind.role, model, becomes: new Set(kind.becomes ?? []) });
+    }
+    for (const [id, record] of kinds) {
+      for (const target of record.becomes) {
+        const where = `机制 ${record.owner} 的消息种类 ${id}`;
+        if (target === id) throw new Error(`${where}：becomes 不能是自己`);
+        const to = kinds.get(target);
+        if (!to) throw new Error(`${where}：becomes 的目标未登记：${target}`);
+        if (to.role !== record.role) throw new Error(`${where}：becomes 的目标 ${target} 的 role 不同`);
+      }
+    }
+    this.kinds = kinds;
+    this.prompts = prompts;
+  }
+
+  reader(): TimelineReader {
+    return {
+      get: (conversation, messageId) => this.get(conversation, messageId),
+      list: (conversation, options) => this.list(conversation, options),
+      byOnceKey: onceKey => this.byOnceKey(onceKey),
+    };
+  }
+
+  handle(owner: string): TimelineHandle {
+    return {
+      get: (conversation, messageId) => this.get(conversation, messageId),
+      list: (conversation, options) => this.list(conversation, options),
+      byOnceKey: onceKey => this.byOnceKey(onceKey),
+      append: (conversation, write) => {
+        this.ensureSealed();
+        const record = this.kinds.get(write.kind);
+        if (!record) throw new Error(`消息种类未登记：${write.kind}`);
+        if (record.owner !== owner) throw new Error(`机制 ${owner} 不能写消息种类 ${write.kind}，它归 ${record.owner}`);
+        if (!this.store.hasConversation(conversation)) throw new Error(`会话不存在：${conversation}`);
+        if (typeof write.content !== "string") {
+          // 未见user先保存原图，释放只转kind；exclude仍不投影，文本外壳读法不能承载图片。
+          if (record.role !== "user" || !["raw", "exclude"].includes(record.model.as)) {
+            throw new Error(`消息种类 ${write.kind} 只能写字符串内容`);
+          }
+          checkUserParts(write.content, "content ");
+        }
+        checkOrigin(write.origin);
+        if (write.reasoningContent !== undefined
+          && (record.role !== "assistant" || typeof write.reasoningContent !== "string")) {
+          throw new Error("reasoningContent必须是assistant角色的字符串");
+        }
+        if (write.onceKey !== undefined && (typeof write.onceKey !== "string" || !write.onceKey.trim())) throw new Error("onceKey 不能为空");
+        if (write.data !== undefined) {
+          let encoded: string | undefined;
+          try { encoded = JSON.stringify(write.data); }
+          catch (error) { throw new Error(`消息种类 ${write.kind} 的 data 无法编码成 JSON：${message(error)}`); }
+          if (typeof encoded !== "string") throw new Error(`消息种类 ${write.kind} 的 data 无法编码成 JSON`);
+        }
+        const payload = JSON.stringify({
+          role: record.role, content: write.content,
+          ...(write.data !== undefined ? { data: write.data } : {}),
+          ...(write.reasoningContent !== undefined ? { reasoningContent: write.reasoningContent } : {}),
+        });
+        const { by, source, event } = write.origin;
+        return this.store.sql.transaction((): AppendResult => {
+          if (write.onceKey !== undefined) {
+            const existing = this.store.messageByOnceKey(write.onceKey);
+            if (existing) return { duplicate: existing.id };
+          }
+          const [id] = this.store.insertMessages(conversation, [{
+            kind: write.kind,
+            payload,
+            origin: { by, source, ...(event !== undefined ? { event } : {}) },
+            ...(write.onceKey !== undefined ? { onceKey: write.onceKey } : {}),
+          }], this.clock.now());
+          return { id };
+        });
+      },
+      transition: (conversation, ids, to) => {
+        this.ensureSealed();
+        const unique = [...new Set(ids)];
+        if (!unique.length) return;
+        if (!this.kinds.has(to)) throw new Error(`消息种类未登记：${to}`);
+        this.store.sql.transaction(() => {
+          const rows = this.store.messagesByIds(conversation, unique);
+          const found = new Set(rows.map(row => row.id));
+          const missing = unique.filter(id => !found.has(id));
+          if (missing.length) throw new Error(`会话 ${conversation} 里没有这些消息：${missing.join("、")}`);
+          for (const row of rows) {
+            const record = this.kinds.get(row.kind);
+            if (!record || record.owner !== owner) throw new Error(`机制 ${owner} 不能转第 ${row.id} 行：种类 ${row.kind} 不归它`);
+            if (!record.becomes.has(to)) throw new Error(`消息种类 ${row.kind} 不能转成 ${to}`);
+          }
+          this.store.updateKind(conversation, unique, to);
+        });
+      },
+    };
+  }
+
+  // 回合载入历史：排除的种类在 SQL 里滤掉；没登记的种类（机制卸掉了）按存的 role 原样。
+  // from：压缩切点，只载入 id ≥ from 的行。
+  history(conversation: string, from?: number, before?: number, offload?: Required<OffloadConfig>): Message[] {
+    return this.historyItems(conversation, from, before, offload).map(item => item.message);
+  }
+
+  historyItems(
+    conversation: string, from?: number, before?: number, offload?: Required<OffloadConfig>,
+    onReading?: (index: number, id: string, text: string) => void, messageIds?: (number | undefined)[],
+  ): ModelViewItem[] {
+    const rows = this.visibleRows(conversation, from).filter(row => before === undefined || row.id < before);
+    const entries = rows.map(entry);
+    if (!offload) return this.projectItems(entries, onReading, messageIds);
+    // dispatch的新user位于整个历史之后；先卸载原正文，避免前后缀/引用改变计量和边界。
+    const messages = elideToolMessages(
+      entries.map(item => item.message), this.sealedPrompts(), offload, entries.length,
+    );
+    const projected = entries.map((item, index) => ({ ...item, message: messages[index] }));
+    return this.projectItems(projected, onReading, messageIds);
+  }
+
+  visibleEntries(conversation: string, from?: number): TimelineEntry[] {
+    return this.visibleRows(conversation, from).map(entry);
+  }
+
+  userAnchor(item: TimelineEntry): boolean {
+    return isUserAnchor(item, this.kinds.get(item.kind)?.model);
+  }
+
+  // 从末尾分页往回找：长会话的行里可能存着原图，不能为找最近一条把整个会话读出来。
+  latestUser(conversation: string): TimelineEntry | undefined {
+    let before: number | undefined;
+    for (;;) {
+      const page = this.store.listMessages(conversation, {
+        limit: LATEST_USER_PAGE, ...(before !== undefined ? { before } : {}),
+      });
+      for (let index = page.length - 1; index >= 0; index--) {
+        const item = entry(page[index]);
+        if (this.userAnchor(item)) return item;
+      }
+      if (page.length < LATEST_USER_PAGE) return undefined;
+      before = page[0].id;
+    }
+  }
+
+  // 某一行之后的全部行；重试只需核对输入之后的尾部。
+  entriesAfter(conversation: string, id: number): TimelineEntry[] {
+    return this.store.listMessages(conversation, { from: id + 1 }).map(entry);
+  }
+
+  appendReading(kind: string): { owner: string; model: AppendToUserReading } | undefined {
+    const record = this.kinds.get(kind);
+    return record?.model.as === "appendToUser" ? { owner: record.owner, model: record.model } : undefined;
+  }
+
+  validateAppended(entries: readonly TimelineEntry[]): void {
+    for (const group of adjacentGroups(entries)) this.renderAppended(group);
+  }
+
+  private renderAppended(group: readonly TimelineEntry[]): string {
+    const kind = group[0].kind;
+    const reading = this.appendReading(kind);
+    if (!reading) throw new Error(`消息种类 ${kind} 不是appendToUser`);
+    try {
+      const rendered: unknown = reading.model.render(structuredClone(group), this.sealedPrompts());
+      if (typeof rendered !== "string") throw new Error("render 必须同步返回字符串");
+      return rendered;
+    } catch (error) {
+      throw new TurnError("mechanism", `机制 ${reading.owner} 的消息种类 ${kind} render失败：${message(error)}`,
+        { id: kind, mechanism: reading.owner });
+    }
+  }
+
+  projectEntries(entries: readonly TimelineEntry[]): Message[] {
+    return this.projectItems(entries).map(item => item.message);
+  }
+
+  projectItems(entries: readonly TimelineEntry[], onReading?: (index: number, id: string, text: string) => void,
+    messageIds?: (number | undefined)[]) {
+    // 来源与对应的拼接同时产生，避免重跑召回渲染。
+    const messages: ModelViewItem[] = [];
+    let anchor: number | undefined;
+    for (const group of adjacentGroups(entries)) {
+      const reading = this.appendReading(group[0].kind);
+      if (reading) {
+        if (anchor === undefined) {
+          report(this.onError, { at: "inputContext", hook: group[0].kind,
+            error: new Error(`机制 ${reading.owner} 的消息种类 ${group[0].kind} 没有前置user，已跳过`) });
+          continue;
+        }
+        let suffix: string;
+        try { suffix = this.renderAppended(group); }
+        catch (error) {
+          report(this.onError, { at: "inputContext", hook: group[0].kind, error });
+          throw error;
+        }
+        onReading?.(anchor, group[0].kind, suffix);
+        const original = messages[anchor].message;
+        const content = typeof original.content === "string" ? original.content + suffix
+          : [...original.content, { type: "text" as const, text: suffix }];
+        messages[anchor] = { ...messages[anchor], message: { ...original, content } };
+        continue;
+      }
+      for (const item of group) {
+        const model = this.kinds.get(item.kind)?.model;
+        if (model?.as === "exclude") continue;
+        const stored = { ...item.message, content: affixContent(item.message.content, item.prefix, item.suffix) };
+        if (model?.as === "wrap") {
+          stored.content = this.sealedPrompts().get(model.promptKey, { content: textOf(stored.content) });
+        }
+        if (stored.content !== item.message.content) omitTextSignature(stored);
+        if (this.userAnchor(item)) anchor = messages.length;
+        messageIds?.push(item.id);
+        messages.push({ kind: item.kind, message: stored, ...(item.origin?.speaker ? { speaker: item.origin.speaker } : {}) });
+      }
+    }
+    return messages;
+  }
+
+  // 给模型看时不排除的行，原样交回；fork 按它拷窗口。
+  visibleRows(conversation: string, from?: number): StoredRow[] {
+    const excludeKinds = [...this.kinds].filter(([, record]) => record.model.as === "exclude").map(([id]) => id);
+    return this.store.listMessages(conversation, { excludeKinds, ...(from !== undefined ? { from } : {}) });
+  }
+
+  // 压缩用：内容按给模型看的读法处理、不带前后缀；没登记的种类按存的 role 原样、算看见了。
+  compressRows(conversation: string, from?: number, offload?: Required<OffloadConfig>): CompressRow[] {
+    return this.store.listMessages(conversation, from !== undefined ? { from } : {}).map(row => {
+      const item = entry(row);
+      const record = this.kinds.get(item.kind);
+      const role = item.message.role;
+      const speaker: CompressRow["speaker"] = role === "tool" ? "tool" : record ? record.author : role === "user" ? "user" : "agent";
+      const model = record?.model;
+      const prompts = this.sealedPrompts();
+      // 切点只看行元数据；待折叠段全是往轮，material投影不影响slice与entry的证据原文。
+      const projected = offload ? elideToolMessages([item.message], prompts, offload, 1)[0] : item.message;
+      const content = model?.as === "wrap"
+        ? prompts.get(model.promptKey, { content: textOf(projected.content) })
+        : compressText(projected.content, prompts);
+      return { entry: item, seen: record?.seen ?? true, excluded: model?.as === "exclude", speaker, content,
+        userAnchor: this.userAnchor(item), appendToUser: model?.as === "appendToUser" };
+    });
+  }
+
+  // guard 判「用户回来了」用：author 为 user 的种类，含机制登记的（如堆积）。
+  userKinds(): string[] {
+    return [...this.kinds].filter(([, record]) => record.author === "user").map(([id]) => id);
+  }
+
+  // describe 用：核的三种在前，然后按登记顺序。
+  kindList(): MessageKindInfo[] {
+    return [...this.kinds].map(([id, record]) => ({
+      id, owner: record.owner, author: record.author, role: record.role, seen: record.seen,
+      model: record.model.as === "appendToUser" ? { as: "appendToUser" } : { ...record.model },
+      becomes: [...record.becomes],
+    }));
+  }
+
+  // 回合里校验机制交回的种类（堆积、留痕）用。
+  kindInfo(kind: string): { owner: string; role: Message["role"]; acceptsParts: boolean } | undefined {
+    const record = this.kinds.get(kind);
+    return record ? {
+      owner: record.owner, role: record.role,
+      acceptsParts: record.role === "user" && ["raw", "exclude"].includes(record.model.as),
+    } : undefined;
+  }
+
+  // 第一条是本轮用户输入（原文），前后缀只挂在它上面。
+  appendTurn(conversation: string, messages: Message[], origin: MessageOrigin, affixes: TurnRowOptions = {}): void {
+    this.store.insertMessages(conversation, turnRows(messages, origin, affixes), this.clock.now());
+  }
+
+  accept(conversation: string, input: Message, origin: MessageOrigin, affixes: { prefix?: string; suffix?: string }, at: number): number {
+    return this.store.insertMessages(conversation, turnRows([input], origin, affixes), at)[0];
+  }
+
+  inputPayload(input: Message, affixes: { prefix?: string; suffix?: string }): string {
+    return JSON.stringify({ ...input, ...(affixes.prefix ? { prefix: affixes.prefix } : {}), ...(affixes.suffix ? { suffix: affixes.suffix } : {}) });
+  }
+
+  inputAffixes(conversation: string, id: number): { prefix?: string; suffix?: string } {
+    const [row] = this.store.messagesByIds(conversation, [id]);
+    if (!row) throw new Error("已接纳输入行不存在");
+    const { prefix, suffix } = entry(row);
+    return { prefix, suffix };
+  }
+
+  private byOnceKey(onceKey: string): TimelineEntry | undefined {
+    if (typeof onceKey !== "string" || !onceKey.trim()) throw new Error("onceKey 不能为空");
+    const row = this.store.messageByOnceKey(onceKey);
+    return row && entry(row);
+  }
+
+  private list(conversation: string, options: TimelineListOptions = {}): TimelineEntry[] {
+    checkList(options);
+    return this.store.listMessages(conversation, options).map(entry);
+  }
+
+  private get(conversation: string, messageId: number): TimelineEntry | undefined {
+    if (typeof conversation !== "string" || !conversation.trim()) throw new Error("conversation 不能为空");
+    if (!Number.isSafeInteger(messageId) || messageId < 1) throw new Error("messageId 必须是正安全整数");
+    const [row] = this.store.messagesByIds(conversation, [messageId]);
+    return row && entry(row);
+  }
+
+  private ensureSealed(): void {
+    if (!this.prompts) throw new Error("装配完成之前不能写时间线");
+  }
+
+  private sealedPrompts(): PromptResolver {
+    this.ensureSealed();
+    return this.prompts as PromptResolver;
+  }
+}

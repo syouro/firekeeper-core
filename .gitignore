@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tgz
+.firekeeper
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.log

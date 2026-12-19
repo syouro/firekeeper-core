@@ -1,0 +1,151 @@
+import type { HookDeclaration, HookErrorInfo, Message, TurnEvent, TurnEventView, TurnOutcome } from "./types.js";
+
+type GateHook = Extract<HookDeclaration, { at: "beforeTurn" }>;
+export type ToolGateHook = Extract<HookDeclaration, { at: "aroundTool"; kind: "gate" }>;
+export type ToolObserveHook = Extract<HookDeclaration, { at: "aroundTool"; kind: "observe" }>;
+type AfterTurnHook = Extract<HookDeclaration, { at: "afterTurn" }>;
+type SessionLoadHook = Extract<HookDeclaration, { at: "onSessionLoad" }>;
+export type CompressBeforeHook = Extract<HookDeclaration, { at: "onCompress"; kind: "gate"; stage: "before" }>;
+export type CompressMainHook = Extract<HookDeclaration, { at: "onCompress"; kind: "gate"; stage: "main" }>;
+export type CompressObserveHook = Extract<HookDeclaration, { at: "onCompress"; kind: "observe" }>;
+export interface Owned<H> { hook: H; owner: string }
+
+export interface HookSet {
+  // 已按 gateOrder 排好。
+  gates: Owned<GateHook>[];
+  // 已按 gateOrder 排好，由外到内。
+  toolGates: Owned<ToolGateHook>[];
+  toolObservers: Owned<ToolObserveHook>[];
+  afterTurn: Owned<AfterTurnHook>[];
+  onSessionLoad: Owned<SessionLoadHook>[];
+  // 已按 gateOrder 排好。
+  compressBefore: Owned<CompressBeforeHook>[];
+  compressMain?: Owned<CompressMainHook>;
+  compressObservers: Owned<CompressObserveHook>[];
+}
+
+const KINDS_OF: Record<HookDeclaration["at"], readonly string[]> = {
+  beforeTurn: ["gate"],
+  aroundTool: ["gate", "observe"],
+  afterTurn: ["observe"],
+  onSessionLoad: ["observe"],
+  onCompress: ["gate", "observe"],
+};
+
+function checkTurnKinds(hook: { turnKinds: unknown }, where: string, registered: ReadonlySet<string>): void {
+  if (!Array.isArray(hook.turnKinds) || hook.turnKinds.length === 0) throw new Error(`${where}：turnKinds 不能为空`);
+  for (const kind of hook.turnKinds) {
+    if (typeof kind !== "string" || !kind.trim()) throw new Error(`${where}：turnKinds 里有空的回合种类`);
+    if (!registered.has(kind)) throw new Error(`${where}：回合种类未登记：${kind}`);
+  }
+}
+
+type AnyGate = { at: "beforeTurn"; owned: Owned<GateHook> } | { at: "aroundTool"; owned: Owned<ToolGateHook> } | { at: "onCompress"; owned: Owned<CompressBeforeHook> };
+
+// beforeTurn 与 aroundTool 的 gate 共用一张 gateOrder，各取属于自己时刻的那些，保持相对顺序。
+export function collectHooks(declared: { hook: HookDeclaration; owner: string }[], gateOrder: string[] = [], registered: ReadonlySet<string> = new Set()): HookSet {
+  const seen = new Set<string>();
+  const gates = new Map<string, AnyGate>();
+  const toolObservers: Owned<ToolObserveHook>[] = [];
+  const afterTurn: Owned<AfterTurnHook>[] = [];
+  const onSessionLoad: Owned<SessionLoadHook>[] = [];
+  const compressObservers: Owned<CompressObserveHook>[] = [];
+  let compressMain: Owned<CompressMainHook> | undefined;
+  for (const { hook, owner } of declared) {
+    const where = `机制 ${owner} 的钩子 ${hook.id}`;
+    if (typeof hook.id !== "string" || !hook.id.startsWith(`${owner}.`) || hook.id.length === owner.length + 1) throw new Error(`机制 ${owner} 的钩子 id 必须以 ${owner}. 开头：${hook.id}`);
+    if (seen.has(hook.id)) throw new Error(`钩子 id 重复：${hook.id}`);
+    seen.add(hook.id);
+    const allowed = Object.hasOwn(KINDS_OF, hook.at) ? KINDS_OF[hook.at] : undefined;
+    if (!allowed) throw new Error(`${where}：at 必须是 beforeTurn / aroundTool / afterTurn / onSessionLoad / onCompress`);
+    if (!allowed.includes(hook.kind)) throw new Error(`${where}：${hook.at} 只能是 ${allowed.join(" / ")}`);
+    if (hook.at === "beforeTurn") { checkTurnKinds(hook, where, registered); gates.set(hook.id, { at: "beforeTurn", owned: { hook, owner } }); }
+    else if (hook.at === "aroundTool") {
+      checkTurnKinds(hook, where, registered);
+      if (hook.kind === "gate") gates.set(hook.id, { at: "aroundTool", owned: { hook, owner } });
+      else toolObservers.push({ hook, owner });
+    }
+    else if (hook.at === "afterTurn") { checkTurnKinds(hook, where, registered); afterTurn.push({ hook, owner }); }
+    else if (hook.at === "onSessionLoad") onSessionLoad.push({ hook, owner });
+    else if (hook.kind === "gate") {
+      const stage: unknown = hook.stage;
+      if (stage === "before") gates.set(hook.id, { at: "onCompress", owned: { hook: hook as CompressBeforeHook, owner } });
+      else if (stage === "main") {
+        if (compressMain) throw new Error(`onCompress 的主段只能有一个：${compressMain.hook.id} 与 ${hook.id}`);
+        compressMain = { hook: hook as CompressMainHook, owner };
+      } else throw new Error(`${where}：onCompress 的 gate 必须写 stage（before / main）`);
+    } else {
+      if ((hook as { stage?: unknown }).stage !== undefined) throw new Error(`${where}：onCompress 的 observe 不写 stage`);
+      compressObservers.push({ hook, owner });
+    }
+  }
+  const ordered: Owned<GateHook>[] = [];
+  const toolGates: Owned<ToolGateHook>[] = [];
+  const compressBefore: Owned<CompressBeforeHook>[] = [];
+  const listed = new Set<string>();
+  for (const id of gateOrder) {
+    if (listed.has(id)) throw new Error(`gateOrder 里重复：${id}`);
+    if (id === compressMain?.hook.id) throw new Error(`gateOrder 里不能列 onCompress 的主段：${id}`);
+    listed.add(id);
+    const gate = gates.get(id);
+    if (!gate) throw new Error(`gateOrder 里的 ${id} 没有装配为 gate 钩子`);
+    if (gate.at === "beforeTurn") ordered.push(gate.owned);
+    else if (gate.at === "aroundTool") toolGates.push(gate.owned);
+    else compressBefore.push(gate.owned);
+  }
+  const missing = [...gates.keys()].filter(id => !listed.has(id));
+  if (missing.length) throw new Error(`gate 钩子没有列进 gateOrder：${missing.join("、")}`);
+  return { gates: ordered, toolGates, toolObservers, afterTurn, onSessionLoad, compressBefore, ...(compressMain ? { compressMain } : {}), compressObservers };
+}
+
+// 一回合用的钩子：关掉的机制的全部跳过；主段关了就跑核的默认做法。
+export function liveHooks(hooks: HookSet, enabled: (mechanism: string) => boolean): HookSet {
+  const keep = <H>(list: Owned<H>[]) => list.filter(({ owner }) => enabled(owner));
+  const main = hooks.compressMain && enabled(hooks.compressMain.owner) ? hooks.compressMain : undefined;
+  return {
+    gates: keep(hooks.gates), toolGates: keep(hooks.toolGates), toolObservers: keep(hooks.toolObservers),
+    afterTurn: keep(hooks.afterTurn), onSessionLoad: keep(hooks.onSessionLoad),
+    compressBefore: keep(hooks.compressBefore), ...(main ? { compressMain: main } : {}), compressObservers: keep(hooks.compressObservers),
+  };
+}
+
+export function eventView(event: TurnEvent): TurnEventView {
+  const { signal: _signal, confirmer: _confirmer, ...rest } = event;
+  return Object.freeze({ ...rest, input: Object.freeze({ ...rest.input }), reply: Object.freeze({ ...rest.reply }) });
+}
+
+export function report(onError: ((info: HookErrorInfo) => void) | undefined, info: HookErrorInfo): void {
+  // 报告不属于回合收尾，但同步异常与异步拒绝都不能拖垮宿主。
+  try { void Promise.resolve(onError?.(info)).catch(() => {}); } catch { /* 吞掉 */ }
+}
+
+export async function runToolObservers(hooks: Owned<ToolObserveHook>[], ctx: Parameters<ToolObserveHook["run"]>[0], onError?: (info: HookErrorInfo) => void): Promise<void> {
+  for (const { hook } of hooks) {
+    if (!hook.turnKinds.includes(ctx.event.turnKind)) continue;
+    try { await hook.run({ ...ctx, result: { ...ctx.result } }); }
+    catch (error) { report(onError, { hook: hook.id, at: "aroundTool", error }); }
+  }
+}
+
+export async function runAfterTurn(hooks: Owned<AfterTurnHook>[], view: TurnEventView, outcome: TurnOutcome, messages: Message[], onError?: (info: HookErrorInfo) => void): Promise<void> {
+  for (const { hook } of hooks) {
+    if (!hook.turnKinds.includes(view.turnKind)) continue;
+    try { await hook.run({ event: view, outcome, messages: [...messages] }); }
+    catch (error) { report(onError, { hook: hook.id, at: "afterTurn", error }); }
+  }
+}
+
+export async function runSessionLoad(hooks: Owned<SessionLoadHook>[], conversation: string, created: boolean, onError?: (info: HookErrorInfo) => void): Promise<void> {
+  // 会话初始化只执行一次，不能因单轮取消而永久漏掉剩余观察钩子。
+  for (const { hook } of hooks) {
+    try { await hook.run({ conversation, created }); }
+    catch (error) { report(onError, { hook: hook.id, at: "onSessionLoad", error }); }
+  }
+}
+
+export async function runCompressObservers(hooks: Owned<CompressObserveHook>[], ctx: Parameters<CompressObserveHook["run"]>[0], onError?: (info: HookErrorInfo) => void): Promise<void> {
+  for (const { hook } of hooks) {
+    try { await hook.run(ctx); }
+    catch (error) { report(onError, { hook: hook.id, at: "onCompress", error }); }
+  }
+}
