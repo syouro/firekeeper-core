@@ -207,6 +207,20 @@ acceptance. The second allows dynamic fallback selection. By default `chat`
 enables both, `group-chat` enables only dynamic fallback and other kinds
 enable neither. Set either flag to `false` to opt out.
 
+### Model fallback
+
+Set `manifest.modelRetry: { primaryAttempts: 1, fallbackAttempts: 1 }` and
+provide `plugs.fallbackModel` for a fixed backup. On turns with dynamic
+fallback enabled, `selectFallbackModel(input)` can supply the backup instead.
+Returning `undefined` disables fallback for that request. Selecting a primary
+via `selectTurnModel` always excludes the global backup.
+
+If supplied, `readModelRetry()` replaces the manifest policy per request.
+Missing or invalid results and exceptions allow only one primary attempt.
+Without a selector, this policy can use the global backup only for eligible
+main requests, including tool continuations. See the
+[routing table](docs/mechanisms.md#model-fallback) for auxiliary and compression requests.
+
 ## Reliability & accounting
 
 Use a fresh event ID per dispatch. Turns in one conversation run in order.

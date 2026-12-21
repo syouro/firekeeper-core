@@ -10,6 +10,14 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `allowDynamicFallback` independently. The defaults preserve the existing
   behavior of `chat` and `group-chat`. Inspect them with `agent.describe()`.
 
+### Fixed
+
+- Static retry policies now honor `selectFallbackModel`. With no selector,
+  `readModelRetry` can use `fallbackModel` for eligible main requests, including
+  tool continuations. These combinations can now send requests to a backup
+  that 0.1.1 skipped. Review the [routing table](docs/mechanisms.md#model-fallback)
+  before upgrading. Explicit primary selections still exclude global fallback.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added

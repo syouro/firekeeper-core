@@ -1133,9 +1133,11 @@ export interface AgentPlugs {
   readMaxToolRounds?(input: Readonly<TurnMaxRoundsInput>): number | undefined;
   readOffloadAutoMinChars?(): number | false | undefined;
   fallbackModel?: ModelPort;
-  // 回合出队后取一次。省略返回值时保留装配端口与回退策略。
+  // 每次逻辑请求读取，覆盖 modelRetry。返回 undefined、抛错或设置损坏时只发一次主请求。
   readModelRetry?(): ModelRetryPolicy | undefined;
+  // 允许动态备用且策略开启回退时选一次。返回 undefined、主端口或抛错均禁用本次备用。
   selectFallbackModel?(input: Readonly<TurnModelInput>): ModelPort | undefined;
+  // 回合出队后取一次。显式选择主端口时只允许选择器授权的备用端口。
   selectTurnModel?(input: Readonly<TurnModelInput>): ModelPort | undefined;
   selectCompressionModel?(input: Readonly<CompressionModelInput>): ModelPort | undefined;
   onModelError?(info: ModelErrorInfo): void | Promise<void>;

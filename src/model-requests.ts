@@ -3,7 +3,7 @@ import { errorText, TurnError } from "./failure.js";
 import { report, type HookSet } from "./hooks.js";
 import { modelErrorDetails, validateModelErrorDetails } from "./model-error.js";
 import type { AgentPlugs, Clock, ContextAttempt, ModelChunk, ModelErrorDetails, ModelErrorInfo, ModelPort, ModelRetryDecision,
-  ModelRetryPolicy, ModelAttemptInfo, ModelUsage } from "./types.js";
+  ModelRetryPolicy, ModelAttemptInfo, ModelUsage, TurnModelInput } from "./types.js";
 
 type Request = Omit<Parameters<ModelPort["stream"]>[0], "reportUsage">;
 type Context = Pick<ModelErrorInfo, "eventId" | "conversation" | "purpose"> & {
@@ -31,7 +31,7 @@ function observerDetails({ kind, status, code, retryAfterMs, diagnostic }: Model
   });
 }
 
-function policyOf(value: ModelRetryPolicy | undefined, fallback: ModelPort | undefined): Required<ModelRetryPolicy> | undefined {
+function policyOf(value: ModelRetryPolicy | undefined): Required<ModelRetryPolicy> | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("modelRetry 必须是对象");
   for (const key of Object.keys(value)) {
@@ -48,7 +48,6 @@ function policyOf(value: ModelRetryPolicy | undefined, fallback: ModelPort | und
     if (!Number.isSafeInteger(result[key]) || result[key] < 1) throw new RangeError(`modelRetry.${key} 必须是正的安全整数`);
   }
   if (result.retryDelayMs > result.maxWaitMs) throw new RangeError("retryDelayMs 不能超过 maxWaitMs");
-  if (result.fallbackAttempts && !fallback) throw new TypeError("启用回退需要 fallbackModel");
   return result;
 }
 
@@ -87,7 +86,7 @@ function wait(clock: Clock, delay: number, signal?: AbortSignal): Promise<void> 
 export class ModelRequests {
   private readonly policy: Required<ModelRetryPolicy> | undefined;
   private readonly readRetry: AgentPlugs['readModelRetry'];
-  private readonly forRequestFallback?: () => ModelPort | undefined;
+  private readonly selectFallback: AgentPlugs["selectFallbackModel"];
   private readonly primary: ModelPort;
   private readonly fallback: ModelPort | undefined;
   private readonly report: AgentPlugs["onModelError"];
@@ -99,12 +98,15 @@ export class ModelRequests {
   private readonly clock: Clock;
 
   constructor(policy: ModelRetryPolicy | undefined,
-    plugs: Pick<AgentPlugs, "model" | "fallbackModel" | "onModelError" | "onModelResponseDiagnostic"
+    plugs: Pick<AgentPlugs, "model" | "fallbackModel" | "selectFallbackModel" | "onModelError" | "onModelResponseDiagnostic"
       | "onTurnDiagnostic" | "onContextAttempt" | "clock" | "readModelRetry" | "onModelAttempt" | "onHookError">,
-    forRequestFallback?: () => ModelPort | undefined) {
+    private readonly fallbackInput?: Readonly<TurnModelInput>) {
     this.readRetry = plugs.readModelRetry;
-    this.forRequestFallback = forRequestFallback;
-    this.policy = policyOf(policy, plugs.fallbackModel);
+    this.selectFallback = plugs.selectFallbackModel;
+    this.policy = policyOf(policy);
+    if (this.policy?.fallbackAttempts && !plugs.fallbackModel && !this.selectFallback) {
+      throw new TypeError("启用回退需要 fallbackModel 或 selectFallbackModel");
+    }
     this.primary = plugs.model;
     this.fallback = plugs.fallbackModel;
     this.capture = plugs.onContextAttempt;
@@ -116,14 +118,35 @@ export class ModelRequests {
     this.clock = plugs.clock;
   }
 
-  forTurn(port: ModelPort | undefined, fallback?: () => ModelPort | undefined): ModelRequests {
-    if (!port && !fallback) return this;
+  forTurn(port: ModelPort | undefined, fallbackInput?: Readonly<TurnModelInput>): ModelRequests {
+    if (!port && (!fallbackInput || (!this.selectFallback && !this.readRetry))) return this;
     // 已选预设的历史和附件不能在失败后静默发送到其他供应商。
-    const policy: ModelRetryPolicy | undefined = this.policy && { ...this.policy, fallbackAttempts: 0 };
+    const fallbackModel = port ? undefined : this.fallback;
+    const selectFallbackModel = fallbackInput && this.selectFallback;
+    const policy = this.policy && !fallbackModel && !selectFallbackModel
+      ? { ...this.policy, fallbackAttempts: 0 as const } : this.policy;
     return new ModelRequests(policy, { model: port ?? this.primary, clock: this.clock, onModelError: this.report,
+      fallbackModel, selectFallbackModel,
       onModelResponseDiagnostic: this.reportResponse, onContextAttempt: this.capture,
       onModelAttempt: this.reportAttempt, onHookError: this.onHookError,
-      onTurnDiagnostic: this.reportTurn, readModelRetry: this.readRetry }, fallback);
+      onTurnDiagnostic: this.reportTurn, readModelRetry: this.readRetry }, fallbackInput);
+  }
+
+  private requestFallback(auxiliary: boolean): ModelPort | undefined {
+    if (this.fallbackInput && this.selectFallback) {
+      // 工具辅助请求只沿用原有的热读策略 + 显式选择器组合。
+      if (auxiliary && !this.readRetry) return undefined;
+      try {
+        const port = this.selectFallback(this.fallbackInput);
+        return port === this.primary ? undefined : port;
+      } catch {
+        // 目录损坏等同于本次无备用，仍可按已校验的策略重试主端口。
+        return undefined;
+      }
+    }
+    // 热读策略只允许合格回合的主请求使用全局备用，压缩和辅助请求保持原边界。
+    if (this.readRetry && (!this.fallbackInput || auxiliary || this.fallback === this.primary)) return undefined;
+    return this.fallback;
   }
 
   private observeModel(context: Context, target: ModelErrorInfo["target"], port: ModelPort,
@@ -152,28 +175,17 @@ export class ModelRequests {
     const requestId = randomUUID();
     onRequest?.(requestId);
     let p = this.policy;
-    let fallback = this.fallback;
     if (this.readRetry) {
-      // 一次逻辑请求连同工具续轮各自冻结策略；缺失显式备用时仍允许主端口重试。
-      try {
-        const options = this.readRetry();
-        try { fallback = options?.fallbackAttempts === 1 ? this.forRequestFallback?.() : undefined; }
-        catch {
-          // 备用目录损坏时，仍按已核实的主端口策略完成本请求。
-          fallback = undefined;
-        }
-        if (fallback === this.primary) fallback = undefined;
-        const configured = options && !fallback && options.fallbackAttempts === 1
-          ? { ...options, fallbackAttempts: 0 as const } : options;
-        p = policyOf(configured, fallback);
-      } catch {
+      try { p = policyOf(this.readRetry()); }
+      catch {
         // 损坏的设置不能妨碍首次发送，也不能让本次请求意外转发到其他端口。
         p = undefined;
-        fallback = undefined;
       }
     }
+    // 每个逻辑请求（含工具续轮）独立冻结策略和端口，重试期间不再切换。
+    const fallback = p?.fallbackAttempts ? this.requestFallback(auxiliary) : undefined;
     const primaryAttempts = p?.primaryAttempts ?? 1;
-    const total = primaryAttempts + (p?.fallbackAttempts ?? 0);
+    const total = primaryAttempts + (fallback ? 1 : 0);
     let waited = 0;
     for (let attempt = 1; attempt <= total; attempt++) {
       signal?.throwIfAborted();

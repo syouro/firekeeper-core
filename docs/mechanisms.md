@@ -136,6 +136,40 @@ kernel runs it in the main reply transaction only if the tool succeeds
 and the turn commits a `spoke` reply. A thrown error rolls back the transaction.
 Direct host calls and auxiliary tools cannot register these writes.
 
+### Model fallback
+
+Use `modelRetry: { primaryAttempts: 1, fallbackAttempts: 1 }` for one primary
+attempt and at most one backup attempt. A static policy enabling fallback
+requires `fallbackModel` or `selectFallbackModel` at startup. A host that
+provides `readModelRetry()` replaces the whole policy on each logical request.
+If it throws, returns `undefined` or returns invalid settings, the kernel
+tries the primary once and skips the selector.
+
+The table shows which backup can receive the request when the effective
+policy sets `fallbackAttempts: 1`. An eligible turn has `allowDynamicFallback`,
+`by: "user"` and `reply.to: "inline"`. The main request includes each
+continuation after a tool result. Tool auxiliary requests come from
+`ctx.runAuxiliary()` inside that turn.
+
+| Policy | `selectFallbackModel` | Eligible main | Eligible tool auxiliary | Other turns and compression (including auxiliary) |
+| --- | --- | --- | --- | --- |
+| Static | Absent | Global | Global | Global |
+| Static | Present | Selector | None | Global |
+| `readModelRetry` | Absent | Global | None | None |
+| `readModelRetry` | Present | Selector | Selector | None |
+
+- **Global** uses `fallbackModel` if supplied. Returning a port from
+  `selectTurnModel` or `selectCompressionModel` excludes the global backup
+  for that operation, even if the chosen port equals the default primary.
+- **Selector** calls `selectFallbackModel(input)` once at request start.
+  Returning `undefined`, returning the primary port or throwing disables the
+  backup for that request. The kernel still honors valid primary retries.
+  The selector can explicitly authorize a backup for a selected primary.
+
+Attempts share the policy and port snapshot. Each tool continuation takes
+a fresh snapshot. Fallback still requires a retryable failure before output
+starts and enough remaining wait budget.
+
 ## Tools and approvals
 
 A tool's `turnKinds` lists where it is available by default. An empty list

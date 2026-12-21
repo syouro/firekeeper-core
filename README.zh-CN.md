@@ -200,6 +200,18 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 前者允许工具在输入接纳后通过 `ctx.onSpokeCommit` 登记写入，后者允许动态选择备用模型。
 `chat` 默认都开启，`group-chat` 默认只开动态备用，其他种类默认都关闭。可分别设为 `false` 关闭。
 
+### 备用模型
+
+在清单里设置 `modelRetry: { primaryAttempts: 1, fallbackAttempts: 1 }`，
+并用 `plugs.fallbackModel` 指定固定备用。允许动态备用的回合可改用
+`selectFallbackModel(input)` 选择备用，返回 `undefined` 即禁用本次备用。
+`selectTurnModel` 选定主端口后，内核不会自动使用全局备用。
+
+配置 `readModelRetry()` 后，每次请求都用它的返回值替代清单策略。
+返回 `undefined`、设置损坏或抛错时，只尝试一次主端口。
+未配选择器时，热读策略只能在允许动态备用的用户原路回复主请求（含工具续轮）中使用全局备用。
+辅助与压缩请求的去向见[备用模型路由表（英文）](docs/mechanisms.md#model-fallback)。
+
 ## 可靠性与用量统计
 
 每次分发都用新的事件 ID。同一会话的回合依次执行。流式文本可能不完整，

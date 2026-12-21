@@ -276,10 +276,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     const modelInput = {
       by: event.by, source: event.source, turnKind: event.turnKind, conversation: event.conversation, replyTo: reply.to,
     };
-    const selectFallback = plugs.selectFallbackModel;
     const canFallback = accepts && declared.allowDynamicFallback;
-    const turnModels = models.forTurn(plugs.selectTurnModel?.(modelInput),
-      canFallback && selectFallback ? () => selectFallback(modelInput) : undefined);
+    const turnModels = models.forTurn(plugs.selectTurnModel?.(modelInput), canFallback ? modelInput : undefined);
     // 开关入口读一次，整回合用这一份：中途改的下一回合生效。
     const live = switches.live();
     const hooks = liveHooks(allHooks, live.mechanism);

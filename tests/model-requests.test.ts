@@ -39,8 +39,12 @@ it("135 每次请求热读并冻结重试策略，仅显式备用端口可回退
   const backup = scripted(ok);
   const clock = new FrozenClock(0);
   let policy: ModelRetryPolicy | undefined = { primaryAttempts: 2, fallbackAttempts: 1, retryDelayMs: 1 };
-  const runner = new ModelRequests(undefined, { clock, model: primary.model, readModelRetry: () => policy });
-  const chat = runner.forTurn(primary.model, () => backup.model);
+  const runner = new ModelRequests(undefined, {
+    clock, model: primary.model, readModelRetry: () => policy, selectFallbackModel: () => backup.model,
+  });
+  const chat = runner.forTurn(primary.model, {
+    by: "user", source: "test", turnKind: "chat", conversation: "c", replyTo: "inline",
+  });
   const pending = collect(chat);
   await flush();
   policy = undefined;
