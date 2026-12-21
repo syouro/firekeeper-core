@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import { diagnosticSecrets } from "../diagnostic-text.js";
+import { diagnosticSecrets, redactDiagnosticText } from "../diagnostic-text.js";
 import { sanitizeModelDiagnostic } from "../model-error.js";
 import type { ModelDiagnostic, ModelErrorDetails, ModelPort } from "../types.js";
 
@@ -44,9 +44,13 @@ export class ResponseDiagnostics {
   private status?: number;
   private seenCandidate = false;
 
-  constructor(provider: NonNullable<ModelDiagnostic["provider"]>, model: string, private readonly key: string) {
+  constructor(provider: NonNullable<ModelDiagnostic["provider"]>, model: string, private readonly credentials: readonly string[]) {
     this.base = { provider, model };
-    this.secrets = diagnosticSecrets([key]);
+    this.secrets = diagnosticSecrets(credentials);
+  }
+
+  redact(message: string): string | undefined {
+    return redactDiagnosticText(message, this.secrets);
   }
 
   response(response: Response): void {
@@ -89,7 +93,7 @@ export class ResponseDiagnostics {
     const body = record(sdk?.error);
     const provider = record(body?.error) ?? body;
     const secrets = typeof provider?.message === "string"
-      ? diagnosticSecrets([this.key, ...requestEchoes(request)]) : this.secrets;
+      ? diagnosticSecrets([...this.credentials, ...requestEchoes(request)]) : this.secrets;
     const diagnostic = sanitizeModelDiagnostic({
       ...this.base,
       ...details.diagnostic,

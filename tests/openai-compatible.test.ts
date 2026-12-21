@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeepSeekModel, OpenAICompatibleModel } from "../src/adapters/openai-compatible.js";
+import { ModelRequestError } from "../src/model-error.js";
 import type { Message, ModelPort } from "../src/types.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -19,6 +20,85 @@ async function collect(model: ModelPort, messages: Message[] = [{ role: "user", 
   for await (const chunk of model.stream({ messages, system: "synthetic system", tools: [{ name: "add", description: "resolved description", parameters: { type: "object" } }] })) chunks.push(chunk);
   return chunks;
 }
+
+describe("defaultHeaders", () => {
+  const options = { apiKey: "synthetic-key", model: "synthetic-model" };
+
+  it.each([OpenAICompatibleModel, DeepSeekModel])("%s 构造时复制请求头，传输观察不改变请求头", async Model => {
+    const fetch = mockStream([{ content: "ok" }]);
+    const headers = { "User-Agent": "Fireguard/1", "x-opencode-session": "session-original" };
+    const model = new Model({ ...options, defaultHeaders: headers });
+    headers["x-opencode-session"] = "session-mutated";
+    const observer = { preparing: vi.fn(), submit: vi.fn(), response: vi.fn(), model: vi.fn() };
+    for await (const _ of model.stream({ messages: [], transportObserver: observer })) { /* 读完 */ }
+    const [, request] = fetch.mock.calls[0] as unknown as [unknown, RequestInit];
+    const sent = new Headers(request.headers);
+    expect(sent.get("user-agent")).toBe("Fireguard/1");
+    expect(sent.get("x-opencode-session")).toBe("session-original");
+    expect(sent.get("authorization")).toBe("Bearer synthetic-key");
+    expect(String(request.body)).not.toContain("session-original");
+    expect(observer.submit).toHaveBeenCalledOnce();
+    expect(JSON.stringify(observer.submit.mock.calls)).not.toContain("session-original");
+  });
+
+  it("Vertex 的认证头和自定义头共存", async () => {
+    const fetch = mockStream([{ content: "ok" }]);
+    await collect(new OpenAICompatibleModel({
+      ...options, baseURL: "https://example.invalid/endpoints/openapi", model: "google/test",
+      geminiVertex: { apiKeyHeader: "x-goog-api-key" }, defaultHeaders: { "x-client": "fireguard" },
+    }));
+    const [, request] = fetch.mock.calls[0] as unknown as [unknown, RequestInit];
+    const sent = new Headers(request.headers);
+    expect(sent.get("x-client")).toBe("fireguard");
+    expect(sent.get("x-goog-api-key")).toBe(options.apiKey);
+    expect(sent.get("authorization")).not.toContain(options.apiKey);
+  });
+
+  it.each(["Authorization", "aUtHoRiZaTiOn", "X-GooG-API-Key", "x-goog-api-key"])("拒绝覆盖 %s", name => {
+    expect(() => new OpenAICompatibleModel({ ...options, defaultHeaders: { [name]: "secret" } }))
+      .toThrow(/^defaultHeaders 不能覆盖认证头 [\w-]+$/);
+  });
+
+  it("构造时拒绝非法名称、控制字符及非字符串值，错误不带原值", () => {
+    for (const defaultHeaders of [
+      null, [], "secret", { "bad name": "secret" }, { "": "secret" }, { x: "secret\r\ninjected: value" },
+      { x: "secret\n" }, { x: "secret\u0000" }, { x: "secret\u001f" }, { x: "secret中文" }, { x: 1 }, { x: ["secret"] },
+    ]) {
+      expect(() => Reflect.construct(OpenAICompatibleModel, [{ ...options, defaultHeaders }]))
+        .toThrow(/^defaultHeaders (?!.*secret).*$/);
+    }
+  });
+
+  it.each([false, true])("上游响应回显的请求头值不进入报错、cause 或诊断（受管=%s）", async managed => {
+    const secret = "session-private-123";
+    const agent = "Agent/1.2+private";
+    const defaultHeaders = { "x-opencode-session": `  ${secret} `, "user-agent": agent };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      error: { message: `bad session ${secret} ${encodeURIComponent(agent)}`, code: secret, type: secret },
+    }), { status: 400, headers: { "content-type": "application/json", "x-request-id": secret } })));
+    const model = new OpenAICompatibleModel({ ...options, defaultHeaders, protectCredentials: managed || undefined });
+    defaultHeaders["x-opencode-session"] = "changed";
+    const failure = await collect(model).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ModelRequestError);
+    if (!(failure instanceof ModelRequestError)) throw failure;
+    expect(failure.cause).toBeUndefined();
+    expect(failure.details).toMatchObject({ status: 400, kind: "request",
+      diagnostic: { message: "bad session [redacted] [redacted]" } });
+    const text = JSON.stringify([failure.message, failure.stack, failure.details]);
+    for (const value of [secret, agent, encodeURIComponent(agent)]) expect(text).not.toContain(value);
+  });
+
+  it("流式空响应诊断也脱敏，截断仍保留错误码", async () => {
+    const secret = "session-private-123";
+    const create = () => new OpenAICompatibleModel({ ...options, defaultHeaders: { "x-session": secret } });
+    mockStream([], secret);
+    const chunks = await collect(create());
+    expect(chunks.at(-1)).toMatchObject({ responseDiagnostic: { details: { diagnostic: { empty: "no-content" } } } });
+    expect(JSON.stringify(chunks)).not.toContain(secret);
+    mockStream([], "length");
+    await expect(collect(create())).rejects.toMatchObject({ details: { code: "MODEL_OUTPUT_LIMIT" } });
+  });
+});
 
 describe("协议适配", () => {
   it("143 DeepSeek 三档思考强度随请求发送，默认 high，关闭思考省略参数", async () => {

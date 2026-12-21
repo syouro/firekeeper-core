@@ -180,6 +180,13 @@ both would double count them.
 
 ### Endpoint compatibility
 
+`OpenAICompatibleModel` and `DeepSeekModel` copy `defaultHeaders` at
+construction, for example `defaultHeaders: { "User-Agent": "Fireguard/1",
+"x-opencode-session": sessionId }`. Invalid headers and overrides of
+`Authorization` or `x-goog-api-key` are rejected regardless of case.
+With custom headers, the adapter redacts their values in diagnostics,
+disables SDK logging and prevents automatic redirects.
+
 The following endpoint options default to false.
 
 - `stripPriorTurnReasoning` omits assistant reasoning before the last user

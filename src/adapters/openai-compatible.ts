@@ -1,3 +1,4 @@
+import { validateHeaderName, validateHeaderValue } from "node:http";
 import OpenAI from "openai";
 import { ModelRequestError } from "../model-error.js";
 import { validToolName } from "../tool-name.js";
@@ -116,6 +117,7 @@ export interface OpenAICompatibleOptions {
   apiKey: string;
   model: string;
   baseURL?: string;
+  defaultHeaders?: Readonly<Record<string, string>>;
   timeoutMs?: number;
   firstProgressTimeoutMs?: number;
   idleTimeoutMs?: number;
@@ -125,6 +127,29 @@ export interface OpenAICompatibleOptions {
   vision?: boolean;
   // 管理入口提供的凭据只发给当前端点，上游错误保持分类供外层展示。
   protectCredentials?: true;
+}
+
+function checkedHeaders(input: OpenAICompatibleOptions["defaultHeaders"]): Headers {
+  const headers = new Headers();
+  if (input === undefined) return headers;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new TypeError("defaultHeaders 必须是请求头键值对象");
+  }
+  for (const [name, value] of Object.entries(input)) {
+    if (["authorization", "x-goog-api-key"].includes(name.toLowerCase())) {
+      throw new TypeError(`defaultHeaders 不能覆盖认证头 ${name}`);
+    }
+    if (typeof value !== "string") throw new TypeError("defaultHeaders 的值必须是字符串");
+    try {
+      validateHeaderName(name);
+      validateHeaderValue(name, value);
+      headers.set(name, value);
+    } catch {
+      // 底层异常可能包含原始请求头值。
+      throw new TypeError("defaultHeaders 包含非法请求头名称或值");
+    }
+  }
+  return headers;
 }
 
 interface ReasoningDelta {
@@ -165,6 +190,8 @@ export class OpenAICompatibleModel implements ModelPort {
   private readonly firstProgressMs: number;
   private readonly idleMs: number;
   private readonly vertex?: ReturnType<typeof geminiVertexSettings>;
+  private readonly headerValues: readonly string[];
+  private readonly protectTransport: boolean;
   readonly capabilities: Readonly<ModelCapabilities>;
 
   constructor(protected readonly options: OpenAICompatibleOptions) {
@@ -178,14 +205,17 @@ export class OpenAICompatibleModel implements ModelPort {
     if (options.geminiVertex !== undefined) {
       this.vertex = geminiVertexSettings(options.geminiVertex, options.baseURL, options.model, options.apiKey);
     }
+    const defaultHeaders = checkedHeaders(options.defaultHeaders);
+    this.headerValues = [...defaultHeaders.values()];
+    this.protectTransport = Boolean(this.vertex || options.protectCredentials || this.headerValues.length);
     const redirect = options.protectCredentials ? "manual" : "error";
     this.client = new OpenAI({
       apiKey: this.vertex ? "vertex-api-key" : options.apiKey,
       baseURL: this.vertex?.baseURL ?? options.baseURL,
       timeout: options.timeoutMs ?? 60_000, maxRetries: 0,
-      // 受管端点读取 3xx 状态供试连分类，凭据不再发送到跳转地址。
-      ...(this.vertex ? { defaultHeaders: { "x-goog-api-key": options.apiKey } } : {}),
-      ...(this.vertex || options.protectCredentials ? { fetchOptions: { redirect }, logLevel: "off" } : {}),
+      defaultHeaders: this.vertex ? { ...Object.fromEntries(defaultHeaders), "x-goog-api-key": options.apiKey } : defaultHeaders,
+      // 自定义头也可能带凭据，不能写进 SDK 日志或转发到跳转地址。
+      ...(this.protectTransport ? { fetchOptions: { redirect }, logLevel: "off" } : {}),
     });
   }
 
@@ -196,16 +226,20 @@ export class OpenAICompatibleModel implements ModelPort {
   }
 
   async *stream(request: Parameters<ModelPort["stream"]>[0]): AsyncIterable<ModelChunk> {
-    const capture = new ResponseDiagnostics(this.diagnosticProvider(), this.options.model, this.options.apiKey);
+    const capture = new ResponseDiagnostics(this.diagnosticProvider(), this.options.model,
+      [this.options.apiKey, ...this.headerValues]);
     try { yield* this.request(request, capture); }
     catch (error) {
       const failure = openAIError(error);
       const details = capture.failure(error, failure.details, request);
-      if ((!this.vertex && !this.options.protectCredentials) || error instanceof ModelRequestError) {
+      if (!this.protectTransport || error instanceof ModelRequestError) {
+        if (this.headerValues.length) {
+          throw new ModelRequestError(capture.redact(failure.message) ?? "模型请求失败", details);
+        }
         throw new ModelRequestError(failure.message, details, { cause: failure.cause });
       }
       const { kind, status, retryAfterMs, diagnostic } = details;
-      // 受管预设沿用通用报错，服务商字段单独走诊断口。
+      // SDK 的 message、code 和 cause 都可能回显请求头，服务商字段只走脱敏诊断口。
       const provider = this.vertex ? "Gemini Vertex" : "模型端点";
       throw new ModelRequestError(`${provider} 请求失败（${failure.details.status ?? kind}）`,
         { kind, status, retryAfterMs, diagnostic });
