@@ -1,0 +1,236 @@
+[English README](https://github.com/syouro/firekeeper-core/blob/main/README.md) | [简体中文](https://github.com/syouro/firekeeper-core/blob/main/README.zh-CN.md)
+
+# Mechanisms
+
+A mechanism owns a business rule and the state needed to apply it. In the
+[trial example](https://github.com/syouro/firekeeper-core/blob/main/README.md#put-a-business-rule-in-one-mechanism),
+the host grants access to a tool, the gate checks eligibility, the tool
+records the claim and the host reads the result through an export.
+
+Choose where to put a rule by asking when it must run.
+
+| If you need to… | Use | When it runs |
+| --- | --- | --- |
+| Reject an entire turn before it uses the model | `beforeTurn` gate | After session load, before automatic compression and context assembly |
+| Check or replace arguments for one tool | `aroundTool` gate | Before confirmation and execution |
+| Tell the model about changing application state | A slot in a turn layout | During context assembly |
+| Save a result for the next turn | `afterTurn` observer | Before the next queued turn in that conversation |
+| Notify a channel of a committed message | Host plug `onDelivered` | After a successful `deliver` or `delivery.post` write |
+| Schedule a reminder | `timerHandlers` and `ctx.timers` | When the clock reaches the scheduled time |
+
+## Assembly and dependencies
+
+1. Call `defineMechanism` with a stable, unique `id`. The ID `kernel` is
+   reserved. List dependencies in `needs` and put them **earlier** in
+   `manifest.mechanisms`. The kernel uses the supplied order.
+2. Declare KV keys, tables and migrations in `storage`. The kernel checks
+   ownership and runs pending migrations before calling `mount(ctx)`.
+3. Return declarations and optional `exports` synchronously from `mount`.
+   Use `ctx.use(dependency)` for declared dependencies. Keep references to
+   `ctx.prompts`, `ctx.slots` and `ctx.timers` for later use. Prompt resolution,
+   timeline writes, slot posts and timer scheduling require completed assembly.
+4. Set up `manifest.turnKinds` and `manifest.gateOrder`. After `createAgent`
+   returns, inspect the assembled tools, layouts, prompts, hooks and switches
+   with `agent.describe()`.
+
+Prefix prompt keys, slot IDs, hook IDs, message kinds and timer handler IDs
+with the owning mechanism's ID and a dot. Tool names are global and use
+ASCII letters, digits, underscores or hyphens. The OpenAI-compatible
+adapter also limits tool names to 64 characters.
+
+### Reading exports
+
+Pass the original mechanism object to `agent.use(mechanism)`. It returns
+the value from that agent's mount, including valid values such as `false`
+or `0`. It never mounts a second time. An unregistered ID, a different
+object with a registered ID, an undefined export and a closing or closed
+agent each raise an error. Inside a mechanism, `ctx.use` checks the declared
+dependency by ID. Reuse the same object in both places for consistent types.
+
+Runtime switches affect which tools, slots and hooks participate. A disabled
+dependency also disables mechanisms that need it. A turn uses its initial
+switch snapshot. Timer scheduling is refreshed when a switch changes.
+Disabling a mechanism does not revoke references already handed to the host.
+
+### Storage and prompts
+
+| Declaration | Access from `mount(ctx)` or its closures |
+| --- | --- |
+| `category: "state"` or `"config"`, `scope: "agent"` | `ctx.storage.kv.get(key)` and `set(key, value)` |
+| Same categories, `scope: "session"` | `get(key, conversation)` and `set(key, value, conversation)` |
+| `category: "secret"` | Agent scope only. Use `ctx.storage.secrets` for strings. |
+| `storage.tables` and `storage.migrations` | Append migrations with unique IDs and synchronous `up(sql)` functions. |
+
+Ordinary KV values must be JSON-serializable. The SQLite adapter stores
+secret strings separately in the database. Protect the database and backups.
+Each migration runs in a transaction. Schema changes outside the declared
+tables fail the migration. Table ownership is case-insensitive in SQLite.
+Mechanisms are trusted application code with access to `ctx.storage.sql`.
+
+Register each `PromptEntry` with its default template and the exact set of
+placeholder names. A template containing `{{name}}` declares `["name"]`.
+Static `promptOverrides` can omit variables but cannot introduce undeclared
+ones or unknown keys. The built-in summary prompt is `compress.instruction`.
+At lookup, a defined `readPromptOverride(key)` value takes precedence over
+the static override, then the default. Validate live edits before returning
+them. `checkRuntimePrompt` checks for the full declared placeholder set.
+
+## Tools and approvals
+
+A tool's `turnKinds` lists where it is available by default. An empty list
+makes it available only by explicit grant. A turn kind's `tools` can add a
+registered tool, restrict its `actions` or set a positive per-turn `limit`.
+For a tool with `actions`, declare `parameters.properties.action` and use
+`{{actions}}` as the sole placeholder in its description. Each action needs
+its own description with no placeholders. The model sees the allowed subset.
+
+For direct host calls, create or select an existing conversation and pass
+explicit `grants` to `agent.tools.run`. These grants can only narrow the
+turn's available tools. For an action-based tool, list the allowed actions
+in the external grant. Direct calls run tool gates and observers without
+a model request or a `beforeTurn` gate. They have no interactive confirmer.
+
+### Confirmation sequence
+
+1. The tool gate can stop the call or pass replacement arguments to `next`.
+   The kernel checks the action again after a rewrite.
+2. `tool.confirm(args)` sees the effective arguments. Return `undefined` to
+   proceed, or return `{ describe, grantKey? }` to require approval.
+3. If there is no matching stored permit, the kernel awaits the turn event's
+   `confirmer`. Without one, the tool stays unexecuted. Provide `grantKey`
+   only for operations that can be approved across conversations. Permits
+   are keyed by tool name and grant key. Inspect them with
+   `agent.toolPermits.list()` and revoke them with `revoke(tool, key)`.
+
+| Decision | Effect |
+| --- | --- |
+| `"once"` | Allow this call. |
+| `"always"` | Allow this call and persist a permit if the tool supplied a grant key. |
+| `"deny"` | Skip this call and the rest of its batch, then withhold tools for the rest of the turn. |
+| `"timeout"`, `"undelivered"`, `"interrupted"` | Skip the call without treating it as a user denial. |
+
+Resolve the in-memory `ToolConfirmer` Promise with an explicit decision.
+Listen to `request.signal` and resolve with `"interrupted"` on abort.
+A cancelled turn can settle as `failed` with reason `cancelled`. A hard stop
+cannot resolve a pending Promise. If you keep an approval inbox, mark stale
+requests interrupted on startup and ask again after checking for side effects.
+Re-dispatching an event can repeat work. A retry of an accepted input is
+blocked once its tool pipeline has started, even during confirmation.
+
+## Hooks and order
+
+Set `kind` to `"gate"` to control execution or `"observe"` to inspect it.
+The turn-specific hooks require a nonempty `turnKinds` array of registered
+kinds. Session load and compression hooks take no `turnKinds`.
+
+| `at` | Kind | Contract |
+| --- | --- | --- |
+| `onSessionLoad` | observe | Runs once per enabled hook and conversation in this agent instance, including the first use of an existing conversation. |
+| `beforeTurn` | gate | Return `undefined` or `{ pass: true }` to continue, `{ block: "dropped" }` to drop, or `{ block: "queued", kind }` to queue. |
+| `aroundTool` | gate | Call `next()` or `next(args)` at most once. Return a tool result directly to block execution. Only the tool can set `end`. |
+| `aroundTool` | observe | Inspect the result and `ran` to distinguish execution from a skipped call. |
+| `afterTurn` | observe | Receives the event, outcome and turn messages, including gated and failed outcomes. |
+| `onCompress` | gate, `stage: "before"` | Return `{ cancel: true }` to skip compression, or supply an optional synchronous `commit`. |
+| `onCompress` | gate, `stage: "main"` | Replace the default summarizer. Return nonblank `content` and an optional synchronous `commit`. |
+| `onCompress` | observe | Runs after the summary commits. Only the main hook's owner can use `replaceSummary`. |
+
+List every `beforeTurn`, `aroundTool` and compression `before` gate exactly
+once in `gateOrder`. Each phase preserves its relative order. Tool gates
+wrap the call from outermost to innermost. Leave observers and the single
+optional compression `main` gate out of the list. Compression commits run
+in the summary transaction. A thrown commit rolls it back.
+
+A queued turn needs a user-role message kind owned by the gate's mechanism.
+Only a fresh `inline` turn appends that queued input. The application decides
+when to process it. Observer errors go to the host's `onHookError` when
+configured. Model attempt and error callbacks belong in the host plugs.
+
+## Slots and context
+
+A turn kind's `layout` lists slot IDs or groups in rendering order. With
+`layout.extends` a supplied area replaces the whole inherited area. Omitted
+areas are inherited. A slot can occur only once per area.
+
+| `refresh.mode` | Required placement when used | Behavior |
+| --- | --- | --- |
+| `snapshot` | `system` | Reuse the first successful read for that conversation in this instance. |
+| `perTurn` | `system` | Read on each assembly. |
+| `persisted` | `prefix` or `suffix` | Attach the value to the input, preserving it when the input is stored. |
+| `baselineDelta` | Both `system` and `prefix` | Keep a fixed system baseline and append a changed nonblank value before the current input. |
+| `reentry` | `prefix` | Read only if a previous message exists and the gap is at least `gapMs`. |
+| `oneShot` | `system` | Use `ctx.slots.post(conversation, id, content)`. Omit `provide`. |
+
+All modes except `oneShot` require `provide`. Blank or undefined output
+contributes no text. A provider error is reported through `onHookError` and
+the slot is skipped for that read. Reset a pending post with `undefined`.
+A successful `inline` turn consumes the posted version it used. A newer
+post survives. `caller`, `record` and `deliver` do not consume it.
+
+When a baseline changes, the prefix contains the entire new value.
+An empty value does not remove an old baseline. Snapshots and baselines
+refresh on the next assembly after compression or a calendar day change
+in the agent's timezone. Use `agent.context.invalidateSlots(ids)` between
+turns to refresh specific slots across conversations. A fork copies cached
+baselines and snapshots but leaves pending posts and the assembly ledger
+with the parent.
+
+Groups use `{ group, slots, open?, close?, separator?, leadKey? }` and cannot
+nest. `CACHE_BREAK` goes between top-level system entries. It produces
+offsets in `request.cacheBreaks`. The OpenAI-compatible adapter omits these
+offsets from the request body. Inspect `agent.context.ledger(conversation)`
+for the most recent in-memory assembly, including skipped slots.
+
+## Timers
+
+Register `timerHandlers` during mount. After assembly call `ctx.timers.set`
+with a mechanism-local `key`, a registered `handler` ID, a `schedule` and
+optional JSON `payload`. Reusing a key replaces its schedule. Use
+`ctx.timers.cancel(key)` to remove it.
+
+| Schedule | Meaning | Default when overdue at startup or reactivation |
+| --- | --- | --- |
+| `{ at }` | One absolute timestamp in milliseconds | Catch up once |
+| `{ every }` | A positive integer interval in milliseconds | Skip |
+| `{ cron }` | A cron expression in the manifest's IANA timezone, UTC by default | Skip |
+
+Override the default with `missed: "skip"` or `missed: { catchUp: true, withinMs }`.
+Omit `withinMs` to allow catch-up regardless of delay. A handler receives
+`scheduledAt`, `late`, `signal`, `dispatch` and `delivery.post`. Keep side
+effects idempotent. The scheduler advances the row after the handler finishes,
+even if it throws. A crash before that write can leave an occurrence due again.
+
+`agent.timers.status()` reports scheduler state. After resolving a scheduler
+failure, call `agent.timers.resume()`. A failed completion write pauses the
+affected timer revision separately. Inspect `onHookError` before replacing
+it. `SystemClock` timers alone do not keep Node.js alive.
+
+## Timeline and delivery
+
+Use `agent.timeline` to read stored messages. Mechanisms declare custom
+`messageKinds` and can append their own entries through `ctx.timeline`.
+For a spoken reply, choose the destination with `event.reply.to`.
+
+| Destination | What the kernel stores for the turn | Calls `onDelivered` |
+| --- | --- | --- |
+| `inline` | Input, tool exchanges and reply | No |
+| `caller` | No turn messages | No |
+| `deliver` | Final assistant message only | On a successful write |
+| `record` | Final message under a registered assistant-role `kind` | No |
+
+`agent.delivery.post(item)` queues a message directly without a model call
+or turn hooks. After insertion it awaits `onDelivered`, as does `deliver`.
+The callback receives a committed message. A callback error goes to
+`onHookError` and leaves the write intact. Do not await work queued behind
+the current operation in the same conversation.
+
+For `deliver`, `record` and `delivery.post`, the kernel checks the following
+conditions in the write transaction.
+
+- `onceKey` is unique across the entire store. Reuse returns
+  `{ dropped: "duplicate" }`.
+- `guard: "since-wake"` checks for a newer user row anywhere in the store
+  since dispatch or post. `guard: { userSpokeSince: at }` checks the target
+  conversation for a user row strictly after the supplied timestamp.
+- A failed guard returns `{ dropped: "stale" }`. Neither kind of drop
+  invokes the callback. A successful write returns `{ messageId }` in the
+  delivery receipt. External notification still depends on the host.

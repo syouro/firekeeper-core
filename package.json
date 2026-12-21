@@ -27,6 +27,8 @@
   "files": [
     "dist/src",
     "README.md",
+    "README.zh-CN.md",
+    "docs/mechanisms.md",
     "LICENSE",
     "NOTICE"
   ],

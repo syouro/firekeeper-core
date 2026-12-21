@@ -1,48 +1,61 @@
+[English](https://github.com/syouro/firekeeper-core/blob/main/README.md) | [简体中文](https://github.com/syouro/firekeeper-core/blob/main/README.zh-CN.md)
+
 # Firekeeper
 
-A TypeScript microkernel for stateful agents on Node.js 22+ (ES modules).
-Bring your own model, store and clock. Firekeeper runs the tool loop and
-keeps a conversation timeline. You decide what the model sees on each turn
-and what carries over to the next.
+Firekeeper runs the tool loop, timeline and context assembly. Your business logic lives in mechanisms. Model, store and clock are injected ports.
 
-## Why `firekeeper-core`?
+A **mechanism** is a module you register with this TypeScript microkernel.
+For example, a trial offer can keep its redemption record, eligibility check
+and claim tool together. The host can read the record without calling a model.
 
-- **Test a turn offline.** Inject the model, store and clock explicitly. Use
-  `FrozenClock` to advance time deterministically. The full test suite runs
-  without API keys.
-- **Configure tools and context by turn.** Use `defineMechanism` to declare
-  dependencies, prompts, scoped KV keys and SQLite migrations. Give each
-  `turnKind` its own tools and context layout.
-- **Control the prompt prefix.** Fork a conversation to try another path.
-  Tool-result offloading and history compression are opt-in, so you choose
-  when to trade a stable prefix for a smaller context.
-- **Count failed requests, too.** `onModelAttempt` reports each
-  `(requestId, attempt)` once. On `MODEL_OUTPUT_LIMIT`, you still get any
-  reported usage. No tool calls from the truncated response run.
+| The kernel handles | You decide or supply |
+| --- | --- |
+| Queuing turns per conversation and running the tool loop | Which events start a turn and how to orchestrate tasks |
+| Checking tool grants and calling gates | Permissions, approval UI and the actual side effects |
+| Assembling the prompt and projecting history | Which business data to include and when to refresh it |
+| Writing the timeline and running migrations | The store, domain tables and retention policy |
+| Calling model ports and reporting attempts | Provider, gateway compatibility, retry policy and pricing |
+| Recording deliveries and invoking callbacks | Hosting, authentication, UI, MCP transport and notification channels |
+
+```text
+Host  -- dispatch(event) -->  Firekeeper  -- stream / outcome -->  Host
+                                  |
+                    +-------------+-------------+
+                    |                           |
+            Business mechanisms          Injected ports
+            tools, gates, slots          model, store, clock
+```
 
 ## Install
+
+Use **Node.js 22+ and ES modules (ESM)**. Install the package in your application.
 
 ```sh
 npm install firekeeper-core
 ```
 
-Both local examples use the SQLite adapter. Install its native driver for
-these examples or when using SQLite in your application.
+The SQLite adapter requires the optional native driver, including for
+`:memory:` databases. Both local examples use it.
 
 ```sh
 npm install better-sqlite3@12.10.0
 ```
 
-For TypeScript, install `@types/node` and include `"types": ["node"]` in
-`compilerOptions`. Set both `module` and `moduleResolution` to `NodeNext`.
+**Running this checkout.** The published `0.1.0` lacks `agent.use` and
+`defaultHeaders`. To try all examples with this revision, run `npm install`
+and `npm run build` in the repository and save the `.mjs` files at its root.
+
+For TypeScript, install `@types/node`, include `"types": ["node"]` in
+`compilerOptions` and set `module` and `moduleResolution` to `NodeNext`.
 
 ## Quick start
 
-### Resume a conversation without an API key
+### Resume a conversation offline
 
-Save this as `example.mjs` and run `node example.mjs` twice. Starting with a
-fresh database, the local model sees one message on the first run and three
-on the second. The previous input and reply are now part of the context.
+Save as `example.mjs` and run `node example.mjs` twice. With a fresh database
+the first run prints `Messages in context: 1` and the second prints
+`Messages in context: 3`. Both end with `spoke`. The extra two messages are
+the input and reply from the first run. No API key is needed.
 
 ```js
 import { createAgent } from "firekeeper-core";
@@ -50,7 +63,6 @@ import { SystemClock } from "firekeeper-core/clock";
 import { SqliteStore } from "firekeeper-core/adapters/sqlite";
 
 const store = new SqliteStore("./example.db");
-/** @type {import("firekeeper-core").ModelPort} */
 const model = {
   async *stream({ messages }) {
     yield { type: "content", delta: `Messages in context: ${messages.length}` };
@@ -79,183 +91,174 @@ try {
 }
 ```
 
-### Register and run a tool
+### Put a business rule in one mechanism
 
-Save this standalone example as `tool.mjs` and run `node tool.mjs`. It prints
-`42`, the time set on the injected clock. The tool's `descriptionKey` points
-to the `PromptEntry` in `prompts`. Calling `agent.tools.run` with an explicit
-grant lets you test the tool directly, without asking a model to select it.
+Save as `trial.mjs` and run `node trial.mjs`. A conversation can claim one
+trial. The tool writes the claim time to session storage. On the second call,
+the gate returns early. The host reads the same timestamp through `agent.use`.
 
 ```js
 import { createAgent, defineMechanism } from "firekeeper-core";
 import { FrozenClock } from "firekeeper-core/clock";
 import { SqliteStore } from "firekeeper-core/adapters/sqlite";
 
-const time = defineMechanism({ id: "time", mount: ({ clock }) => ({
-  prompts: [{ key: "time.now", title: "Time", purpose: "Tool description",
-    level: "green", placeholders: [], default: "Read the clock in milliseconds." }],
-  tools: [{ name: "now", descriptionKey: "time.now", turnKinds: ["chat"],
-    parameters: { type: "object" }, async execute() { return { content: String(clock.now()) }; } }],
-}) });
+const trial = defineMechanism({
+  id: "trial", storage: { keys: { claimed: { category: "state", scope: "session" } } },
+  mount({ storage, clock }) {
+    const claimedAt = id => storage.kv.get("claimed", id);
+    return {
+      exports: { claimedAt },
+      prompts: [{ key: "trial.claim", title: "Claim", purpose: "Tool description",
+        level: "green", placeholders: [], default: "Start a trial." }],
+      tools: [{ name: "claim", turnKinds: ["chat"], descriptionKey: "trial.claim",
+        parameters: { type: "object" }, async execute(_, { conversation }) {
+          storage.kv.set("claimed", clock.now(), conversation);
+          return { content: "claimed" };
+        } }],
+      hooks: [{ id: "trial.once", at: "aroundTool", kind: "gate", turnKinds: ["chat"],
+        run({ event, call, next }) {
+          return call.name === "claim" && claimedAt(event.conversation) !== undefined
+            ? { content: "already claimed", isError: true } : next();
+        } }],
+    };
+  },
+});
 const store = new SqliteStore(":memory:");
-const agent = createAgent({ mechanisms: [time], turnKinds: { chat: {} } },
+const agent = createAgent({ mechanisms: [trial], turnKinds: { chat: {} }, gateOrder: ["trial.once"] },
   { store, clock: new FrozenClock(42), model: { async *stream() {} } });
-const result = await agent.tools.run({
-  conversation: agent.conversations.create().id, turnKind: "chat", source: "example",
-  grants: [{ tool: "now" }], call: { name: "now", args: {} } });
-console.log(result.content);
-await agent.close();
-store.close();
+try {
+  const conversation = agent.conversations.create().id;
+  const claim = () => agent.tools.run({ conversation, turnKind: "chat", source: "demo",
+    grants: [{ tool: "claim" }], call: { name: "claim", args: {} } });
+  console.log((await claim()).content, (await claim()).content);
+  console.log(agent.use(trial).claimedAt(conversation));
+} finally { await agent.close(); store.close(); }
 ```
+
+Expect `claimed already claimed` and then `42`. The clock is fixed at 42 ms.
+`agent.tools.run` exercises the tool and its gate with an explicit grant,
+so the model stays idle. The limit applies per conversation in this store.
 
 ### Switch to a remote model
 
-Set `OPENAI_API_KEY` and `OPENAI_MODEL` in the environment. In `example.mjs`,
-replace the local model declaration, including its type comment, with this
-block. The same dispatch and storage code will now send the conversation
-history to the configured endpoint.
+Set `OPENAI_API_KEY` and `OPENAI_MODEL`. Replace the `const model = …`
+declaration in `example.mjs` with this block. Running it sends the conversation
+history to the endpoint. Use a fresh database if needed.
 
 ```js
 import { OpenAICompatibleModel } from "firekeeper-core/adapters/openai";
 
 const { OPENAI_API_KEY, OPENAI_MODEL } = process.env;
 if (!OPENAI_API_KEY || !OPENAI_MODEL) throw new Error("Set OPENAI_API_KEY and OPENAI_MODEL");
-const model = new OpenAICompatibleModel({ apiKey: OPENAI_API_KEY, model: OPENAI_MODEL });
+const model = new OpenAICompatibleModel({
+  apiKey: OPENAI_API_KEY, model: OPENAI_MODEL,
+  defaultHeaders: { "User-Agent": "TrialDemo/1.0", "x-client-id": "demo" },
+});
 ```
 
-## Ports & Mechanisms
+The adapter uses Chat Completions and offers DeepSeek and Gemini Vertex
+options. For Anthropic, supply a `ModelPort` or compatible gateway. There is
+no native Anthropic adapter.
 
-`createAgent(manifest, plugs)` separates the capabilities you declare from
-the implementations you supply.
+`OpenAICompatibleModel` and `DeepSeekModel` copy `defaultHeaders` at construction.
+Invalid headers and overrides of `Authorization` or `x-goog-api-key` in any
+case are rejected. With custom headers the adapter redacts their values in
+diagnostics, disables SDK logging and prevents automatic redirects.
 
-| Port | Responsibility |
-| --- | --- |
-| `ModelPort` | `stream(request)` returns an async iterable of content, reasoning, tool calls and metadata. Respect `request.signal`. The OpenAI adapter entry point supports Chat Completions, DeepSeek and Gemini Vertex options. |
-| `AgentStore` | Owns the timeline, migrations and persisted state. Install the optional driver before importing `SqliteStore` from `firekeeper-core/adapters/sqlite`. |
-| `Clock` | Supplies time and timers. Use `SystemClock` or advance a `FrozenClock` with `advance(milliseconds)`. Set the agent's IANA timezone in the manifest. |
+## Primitives at a glance
 
-Register extensions with `defineMechanism` and list them in the manifest's
-`mechanisms` array. Each mechanism can contribute tools, hooks, timers and
-context slots.
+`createAgent(manifest, plugs)` takes declarations in the manifest and
+implementations and callbacks in the plugs.
 
-- **Dependencies and storage.** Put dependencies first in the array. Declare
-  them in `needs` and read their `exports` through `ctx.use(mechanism)` at mount time.
-  After assembly, the host can call `agent.use(mechanism)` with the exact
-  object from the manifest to get this agent's typed exports. It throws for
-  unmounted or different objects, undefined exports, or a closing or closed agent.
-  Each mechanism declares its own scoped KV keys, SQLite tables and migrations.
-- **Context.** Register `slots` on the mechanism. Each `turnKind` has a
-  `layout` that places slots in the system prompt, prefix or suffix.
-  Use `CACHE_BREAK` to mark a system prompt boundary for adapters that
-  support explicit cache breaks.
-- **Prompts.** Register each tool description as a `PromptEntry` and reference
-  it by `descriptionKey`. Override registered text in the plugs with
-  `promptOverrides`, as in the first example. Keep variables in double braces.
-  Unknown keys and undeclared variables fail at startup.
+| Primitive | What it does | Constraint |
+| --- | --- | --- |
+| `ModelPort` | Streams model output | Return an async iterable and respect `request.signal`. |
+| `AgentStore` | Persists history and mechanism state | Close it after `await agent.close()`. |
+| `Clock` | Supplies time and timers | Call `advance(ms)` to move a `FrozenClock` forward. |
+| `turnKinds` | Selects tools and layout per kind of turn | Register each kind before dispatch. |
+| `defineMechanism` | Groups a feature and its dependencies | List each dependency in `needs` and mount it first. |
+| `exports` | Shares a mechanism's interface | Pass the original mechanism object from the manifest to `agent.use`. |
+| `storage` | Scopes KV keys and declares tables | Session keys require a conversation ID. |
+| `tools` | Exposes actions to the model | Each `descriptionKey` must reference a registered prompt. |
+| `hooks` | Gates or observes work | Only gates go in `gateOrder`, with the exception below. |
+| `slots` | Places context in the prompt | The refresh mode determines valid layout areas. |
+| `timerHandlers` | Runs scheduled work | Register the handler before scheduling a timer. |
 
-## Reliability & Accounting
+1. Put `oneShot` only in `system` and `baselineDelta` in both `system` and `prefix`.
+2. List each gate exactly once in `gateOrder`, except the `onCompress` main stage.
+3. A tool with `actions` needs exactly one distinct description placeholder, `{{actions}}`.
 
-### Turns and attempts
+Most built-in prompts are in Chinese. Use `promptOverrides` to translate them,
+as in the first example. See the [mechanism guide](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)
+for registration, context, approvals, timers and delivery rules.
 
-Use a fresh event ID for each dispatch. Turns in a conversation run in order.
-For outcome-only consumers, pass `{ stream: false }` as the second argument
-to `dispatch`. Treat streamed content as provisional until `turn.outcome`
-settles to `spoke`, `silent`, `gated` or `failed`. Close the agent before
-closing the store.
+## Reliability & accounting
 
-Pass `onModelAttempt(info)` in the plugs for one best-effort observation per
-`(requestId, attempt)` across main, auxiliary and compression requests,
-including retries, fallback and errors. **Use these observations alone for
-accounting.** Successful requests can also appear in outcome totals. Adding
-both would double count them.
+Use a fresh event ID per dispatch. Turns in one conversation run in order.
+Streamed text is provisional until `turn.outcome` settles to `spoke`, `silent`,
+`gated` or `failed`. Pass `{ stream: false }` as the second argument to
+`dispatch` if you only need the outcome.
 
-- `usage: null` means unknown. A missing cache count is also unknown.
-- Custom model ports can call `request.reportUsage?.(usage, modelName)` as
-  soon as cumulative counts arrive. The latest known counts from this
-  callback or metadata win.
-- When the OpenAI-compatible adapter hits the output limit, the request
-  fails. In `onModelError`, `info.details.code` is `MODEL_OUTPUT_LIMIT`.
-  The attempt reports `finishReason: "length"`. No tool calls from that
-  response run. The caller decides whether to continue.
+`ToolConfirmer` returns an in-memory Promise. On cancellation the confirmer
+should resolve to `"interrupted"`. Treat approvals still pending at restart
+as interrupted. The kernel cannot resume them or record a decision after a crash.
+
+Use the host's `onModelAttempt(info)` alone for usage accounting. It reports
+once per `(requestId, attempt)` on a best-effort basis across main, auxiliary
+and compression requests, including retries, fallback and failures. Adding
+outcome totals would double-count successful usage.
+
+- `usage: null` and absent cache counts mean unknown. Custom ports can call
+  `request.reportUsage?.(usage, modelName)` with cumulative counts. The latest
+  known counts from this callback or metadata win.
+- On truncation the OpenAI adapter reports `MODEL_OUTPUT_LIMIT` through
+  `onModelError` at `info.details.code` and `finishReason: "length"` on the
+  attempt. No tools from that response run. The caller decides whether to continue.
 
 ### Endpoint compatibility
 
-`OpenAICompatibleModel` and `DeepSeekModel` copy `defaultHeaders` at
-construction, for example `defaultHeaders: { "User-Agent": "Fireguard/1",
-"x-opencode-session": sessionId }`. Invalid headers and overrides of
-`Authorization` or `x-goog-api-key` are rejected regardless of case.
-With custom headers, the adapter redacts their values in diagnostics,
-disables SDK logging and prevents automatic redirects.
+These options default to `false`.
 
-The following endpoint options default to false.
+- `stripPriorTurnReasoning` removes reasoning before the last user message
+  on the outbound copy. Keep it off for DeepSeek thinking mode with tools.
+- `toolChoiceNone` sends `tool_choice: "none"` without `tools` on tool-free
+  requests. Only enable it for compatible endpoints. Standard OpenAI endpoints
+  may reject this combination.
+- `ignoreUnexpectedToolCalls` discards tool calls on tool-free requests and
+  holds leading reasoning and whitespace until nonblank text arrives. An empty
+  final response fails. Set `modelRetry: { primaryAttempts: 2 }` for one eligible
+  retry, including retryable transport errors. The adapter adds no retries.
 
-- `stripPriorTurnReasoning` omits assistant reasoning before the last user
-  message on the outbound copy. Use only with endpoints that accept this.
-  Keep the default for DeepSeek thinking mode with tools.
-- `toolChoiceNone` sends `tool_choice: "none"` **without** a `tools` field.
-  Enable it only on endpoints that accept this combination. DeepSeek accepted
-  it in testing. Leave it off for standard OpenAI endpoints, which can reject
-  the request. This option never resends tool definitions alongside `"none"`.
-- `ignoreUnexpectedToolCalls` drops unexpected calls on those requests and
-  requires nonblank text. Leading reasoning and whitespace wait for text.
-  To allow one retry, also set `modelRetry: { primaryAttempts: 2 }` on the
-  manifest. This policy also covers retryable transport errors. The adapter
-  performs no hidden retries. An empty final response still fails.
+## History, compression & cache
 
-## History, Compression & Cache
+`await agent.conversations.fork("demo")` branches from the existing summary,
+visible messages and cached slot baselines. Each timeline then evolves independently.
 
-`await agent.conversations.fork("demo")` creates an independent branch
-from the current view of an existing conversation. It carries over the
-summary, visible messages and slot state. The two timelines then evolve
-independently.
-
-### Tool results and prefix reuse
-
-Changing earlier tool results can reduce prompt-cache reuse. Choose an
-`offload` policy in the manifest.
-
-| Setting | Effect on prior turns |
+| Manifest setting | Effect on prior tool results |
 | --- | --- |
-| Omit `offload` | Tool-result offloading is disabled. |
-| `offload: {}` | Unmarked results **longer than 500 characters** become placeholders in projected history and compression material. |
-| `offload: { autoMinChars: 0 }` | Disable automatic replacement while retaining explicit keep and elision controls. Use this for cache-sensitive tasks. |
+| Omit `offload` | Disable tool-result offloading. |
+| `offload: {}` | Replace unmarked results longer than 500 characters with placeholders in projected history and compression material. |
+| `offload: { autoMinChars: 0 }` | Disable automatic replacement while keeping explicit controls. |
 
-The original timeline stays intact. Cache hits still depend on the provider
-and the rest of the prompt.
+Offloading preserves the original timeline. Changing earlier results can
+reduce prefix reuse. `CACHE_BREAK` marks system boundaries for adapters that
+support them. Cache hits depend on the provider and prompt and are never guaranteed.
 
-### Summarizing older turns
+To enable compression, set `compress: { thresholdTokens: 72000, keepRecentTurns: 2 }`
+and include `layout: { system: ["recap"] }` on every turn kind. At the next
+fresh turn, automatic compression needs a previous input count strictly above
+the threshold and eligible older history. It cannot bound a running tool loop.
+Limit large tool results and leave room for the next request.
 
-Compression is opt-in. For example, set
-`compress: { thresholdTokens: 72000, keepRecentTurns: 2 }` and include
-`layout: { system: ["recap"] }` on each turn kind. Automatic compression checks
-the last reported input count at the next fresh turn. It needs a count strictly
-above the threshold and eligible older history. It does not bound an ongoing
-tool loop. Limit large tool receipts and reserve room for the next request.
+The default summarizer trims whitespace and rejects empty text. Its minimum
+is the larger of 5% of `maxSummaryChars` and one third of the previous summary
+length, both rounded up. The default limit is 4,000, so the first minimum is
+200. Longer text is sliced at the limit and an ellipsis is appended. Lengths
+use JavaScript string units.
 
-The default summarizer trims whitespace, rejects empty text and requires at
-least the larger of 5% of `maxSummaryChars` and one third of the previous
-summary length, both rounded up. The default limit is 4,000, so the first
-minimum is 200. Longer text is sliced at the limit and an ellipsis is appended.
-Lengths are JavaScript string lengths.
+## Development & license
 
-## Scope
+Run `npm install`, `npm run typecheck`, `npm test` and `npm run build` in a
+source checkout. The tests need no API keys.
 
-**Prompt language.** Many built-in prompts are in Chinese. Use
-`promptOverrides` to supply English or other translations, as shown in the
-[local example](#resume-a-conversation-without-an-api-key).
-
-The package provides the kernel and the documented entry points. Hosting,
-authentication, user interfaces, MCP transports, task orchestration, pricing,
-native Anthropic support and gateway-specific compatibility are outside its
-scope. Cache hits and automatic continuation are not guaranteed. Applications
-control tool permissions and side effects.
-
-### Development & license
-
-From a clean source checkout run `npm install`, `npm run typecheck`, `npm test`
-and `npm run build`. The tests use synthetic data and require no API keys.
-The npm archive contains compiled modules, declarations, documentation and
-license files.
-
-Firekeeper is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE)
-for attribution.
+[Apache-2.0](https://github.com/syouro/firekeeper-core/blob/main/LICENSE) · [NOTICE](https://github.com/syouro/firekeeper-core/blob/main/NOTICE)
