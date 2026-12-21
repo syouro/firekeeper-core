@@ -6,7 +6,7 @@ const MAX_DELAY = 2_147_483_647;
 export class SystemClock implements Clock {
   now(): number { return Date.now(); }
 
-  setTimer(at: number, fire: () => void): () => void {
+  setTimer(at: number, fire: () => void, { keepAlive = false }: { keepAlive?: boolean } = {}): () => void {
     let handle: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const arm = () => {
@@ -17,8 +17,8 @@ export class SystemClock implements Clock {
         cancelled = true;
         fire();
       }, Math.min(delay, MAX_DELAY));
-      // 进程要不要常驻是外层的事：定时器不挡退出。
-      handle.unref?.();
+      // 后台任务不挡退出，进行中的请求则需要每一段等待都保活。
+      if (!keepAlive) handle.unref?.();
     };
     arm();
     return () => {

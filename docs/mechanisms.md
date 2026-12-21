@@ -318,7 +318,11 @@ even if it throws. A crash before that write can leave an occurrence due again.
 `agent.timers.status()` reports scheduler state. After resolving a scheduler
 failure, call `agent.timers.resume()`. A failed completion write pauses the
 affected timer revision separately. Inspect `onHookError` before replacing
-it. `SystemClock` timers alone do not keep Node.js alive.
+it. Scheduled tasks on `SystemClock` alone do not keep Node.js alive.
+During a model retry or fallback delay, the kernel calls
+`clock.setTimer(at, fire, { keepAlive: true })`. `SystemClock` keeps Node.js
+alive until the wait finishes, the request is cancelled or the agent closes.
+Custom clocks can keep the two-argument signature.
 
 ## Timeline and delivery
 

@@ -184,7 +184,8 @@ export interface ModelAttemptInfo extends Omit<ModelResponseDiagnosticInfo, "det
 export interface Clock {
   now(): number;
   // 到 at（毫秒时刻）调一次 fire；at 不晚于现在就尽快调。交回的函数取消它，重复调没有副作用。
-  setTimer(at: number, fire: () => void): () => void;
+  // 进行中的请求可以要求等待期间保持进程存活；自定义时钟可忽略此选项。
+  setTimer(at: number, fire: () => void, options?: { keepAlive?: boolean }): () => void;
 }
 
 // 机制看到的时间：只读，日历按清单的时区算。

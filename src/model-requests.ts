@@ -72,7 +72,7 @@ function wait(clock: Clock, delay: number, signal?: AbortSignal): Promise<void> 
     const abort = () => finish();
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      cancel = clock.setTimer(clock.now() + delay, finish);
+      cancel = clock.setTimer(clock.now() + delay, finish, { keepAlive: true });
       installing = false;
       if (requested || signal?.aborted) finish();
     } catch (error) {
