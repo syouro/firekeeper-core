@@ -1,0 +1,62 @@
+# Changelog
+
+This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.1]
+
+### Added
+
+- Hosts can call `agent.use<E>(mech)` with the original mechanism object to
+  read its typed exports without mounting it again.
+- `OpenAICompatibleOptions.defaultHeaders` supplies validated headers to
+  OpenAI-compatible and DeepSeek requests. The adapter protects
+  `Authorization` and `x-goog-api-key` and masks custom values of at least
+  eight characters by exact match. Shorter values can appear in diagnostics.
+- Import `BuiltinPromptKey` from `firekeeper-core` to check built-in prompt
+  names. Pass `PROMPTS_EN` from `firekeeper-core/prompts/en` to
+  `promptOverrides` for English templates. The Chinese defaults are unchanged.
+- `SqliteStore` accepts `{ busyTimeoutMs }` as its second argument, with a
+  default of 5000 ms. Use `checkpoint(mode?)` for WAL maintenance and
+  `await store.backup(destinationPath)` for an online backup.
+- Mechanisms can observe `onModelAttempt`, `onModelError` and `onDelivered`.
+  Model error observers receive classified details and the retry decision.
+  Only the host plug receives the raw `error`. A shared `hasAttemptObservers`
+  check enables usage reporting and metadata collection even when a
+  mechanism is the only subscriber.
+
+### Changed
+
+- The kernel now forwards exceptions and rejected promises from the host's
+  `plugs.onModelAttempt` and `plugs.onModelError` to `onHookError`. It
+  previously ignored these failures. The turn outcome stays unchanged.
+- `HookErrorInfo["at"]` now includes `"onModelAttempt"`, `"onModelError"`,
+  `"onDelivered"` and `"confirmer"`. Update exhaustive `switch` statements
+  that handle this union.
+
+### Fixed
+
+- If `ToolConfirmer` throws or rejects, the kernel treats the decision as
+  `"undelivered"` and blocks execution. The original exception goes to
+  `onHookError`. Its text stays out of the model input and cannot grant
+  permission even if it equals `"once"` or `"always"`.
+- `SqliteStore.backup()` trims the destination once and uses the same path
+  for the source file check and the backup write.
+- Short custom header values such as `"1"` no longer mask unrelated text
+  in diagnostics or status codes. API keys remain masked at any length.
+
+### Docs
+
+- Rewrote the [English README](README.md), added the [Chinese README](README.zh-CN.md)
+  and moved detailed contracts to the [mechanism guide](docs/mechanisms.md).
+- Startup errors now list valid slot areas, explain the `{{actions}}`
+  placeholder requirement and flag an `onCompress` main gate in `gateOrder`.
+
+## [0.1.0] - 2026-12-19
+
+### Added
+
+- Initial release of the TypeScript agent kernel for Node.js 22+ and ESM.
+  It includes the tool loop, conversation timeline, context assembly,
+  mechanisms and injectable model, store and clock ports.
+- OpenAI-compatible model and SQLite adapters, a frozen clock for offline
+  tests, and host callbacks for model attempts, errors and delivery.

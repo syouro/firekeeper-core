@@ -202,7 +202,9 @@ does not wait for their promises. Update a budget counter synchronously
 if a later `beforeTurn` gate reads it. Omit `turnKinds` to include all
 requests. A filter matches the request's own kind, including auxiliary
 calls, and skips summaries without a kind. Count each `(requestId, attempt)`
-once across retries and fallback.
+once across retries and fallback. `agent.models.probeVision()` calls the
+model port directly, bypassing `ModelRequests`, so it triggers neither
+`onModelAttempt` nor `onModelError`.
 
 ## Slots and context
 
@@ -278,7 +280,9 @@ For a spoken reply, choose the destination with `event.reply.to`.
 
 `agent.delivery.post(item)` queues a message directly without a model call
 or turn hooks. It selects enabled observers when the post leaves the queue.
-After insertion it awaits each `onDelivered` in order, as does `deliver`.
+After insertion, both `delivery.post` and `deliver` await each `onDelivered`
+in sequence inside the conversation queue. Hand slow I/O such as webhook
+requests to a background worker so `run` can return promptly.
 Stale and duplicate messages skip notification. A callback error goes to
 `onHookError` and leaves the write intact. Do not await work queued behind
 the current operation in the same conversation.

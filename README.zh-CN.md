@@ -41,11 +41,6 @@ SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:
 npm install better-sqlite3@12.10.0
 ```
 
-已发布的 `0.1.0` 还没有 `agent.use`、`defaultHeaders`、英文提示词包、SQLite 运维方法，
-也不支持机制观察模型请求和投递。
-要试用本文全部示例，请在仓库根目录执行 `npm install` 和 `npm run build`，
-并把示例的 `.mjs` 文件放在这个目录。
-
 使用 TypeScript 时，请安装 `@types/node`，在 `compilerOptions` 里加入
 `"types": ["node"]`，把 `module` 和 `moduleResolution` 都设为 `NodeNext`。
 

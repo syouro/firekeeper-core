@@ -41,12 +41,6 @@ The SQLite adapter requires the optional native driver, including for
 npm install better-sqlite3@12.10.0
 ```
 
-**Running this checkout.** The published `0.1.0` lacks `agent.use`,
-`defaultHeaders`, the English prompt pack, SQLite maintenance methods
-and mechanism observers for model requests and delivery.
-To try this revision, run `npm install` and `npm run build` in the repository
-and save the `.mjs` files at its root.
-
 For TypeScript, install `@types/node`, include `"types": ["node"]` in
 `compilerOptions` and set `module` and `moduleResolution` to `NodeNext`.
 
