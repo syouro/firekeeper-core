@@ -25,6 +25,7 @@ export function defineMechanism<E = undefined>(definition: {
 }
 
 export interface Assembly {
+  use<E>(mech: Mechanism<E>): E;
   lifecycle: LifecycleHooks;
   modelViews: { declaration: NonNullable<Mounted<unknown>["modelViews"]>[number]; owner: string }[];
   inputContext: { declaration: NonNullable<Mounted<unknown>["inputContext"]>[number]; owner: string }[];
@@ -69,7 +70,7 @@ export function mountMechanisms(
   base: Pick<MountContext, "agentId" | "clock" | "time" | "prompts" | "summaries">,
   handlesFor: (mechanism: Mechanism<unknown>) => { storage: MechanismStorageHandle; timeline: TimelineHandle; slots: MountContext["slots"]; timers: MountContext["timers"] },
 ): Assembly {
-  const exported = new Map<string, unknown>();
+  const exported = new Map<string, { mechanism: Mechanism<unknown>; value: unknown }>();
   const summaryLifecycles: Assembly["summaryLifecycles"] = [];
   const inputContext: Assembly["inputContext"] = [];
   const modelViews: Assembly["modelViews"] = [];
@@ -89,13 +90,13 @@ export function mountMechanisms(
       ...handlesFor(mechanism),
       use<E>(target: Mechanism<E>): E {
         if (!allowed.has(target.id)) throw new Error(`没有在 needs 里声明 ${target.id}`);
-        return exported.get(target.id) as E;
+        return exported.get(target.id)?.value as E;
       },
     };
     let mounted: Mounted<unknown>;
     try { mounted = mechanism.mount(ctx); }
     catch (error) { throw new Error(`机制 ${mechanism.id} 装配失败：${message(error)}`); }
-    exported.set(mechanism.id, mounted.exports);
+    exported.set(mechanism.id, { mechanism, value: mounted.exports });
     const { onClose, beforeConversationRemove, afterConversationRemove } = mounted;
     if (onClose) lifecycle.onClose.unshift({ owner: mechanism.id, run: () => onClose.call(mounted) });
     if (beforeConversationRemove) {
@@ -137,6 +138,13 @@ export function mountMechanisms(
     for (const handler of mounted.timerHandlers ?? []) timerHandlers.push({ handler, owner: mechanism.id });
   }
   return {
+    use<E>(mech: Mechanism<E>): E {
+      const entry = exported.get(mech.id);
+      if (!entry) throw new Error(`机制 ${mech.id} 未装配`);
+      if (entry.mechanism !== mech) throw new Error(`机制 ${mech.id} 与装配时的对象不一致`);
+      if (entry.value === undefined) throw new Error(`机制 ${mech.id} 没有 exports`);
+      return entry.value as E;
+    },
     tools, prompts, messageKinds, hooks, slots, timerHandlers, promptOwners, summaryLifecycles,
     inputContext, modelViews, lifecycle,
   };

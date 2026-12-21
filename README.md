@@ -139,7 +139,10 @@ Register extensions with `defineMechanism` and list them in the manifest's
 context slots.
 
 - **Dependencies and storage.** Put dependencies first in the array. Declare
-  them in `needs` and read their `exports` through `use` at mount time.
+  them in `needs` and read their `exports` through `ctx.use(mechanism)` at mount time.
+  After assembly, the host can call `agent.use(mechanism)` with the exact
+  object from the manifest to get this agent's typed exports. It throws for
+  unmounted or different objects, undefined exports, or a closing or closed agent.
   Each mechanism declares its own scoped KV keys, SQLite tables and migrations.
 - **Context.** Register `slots` on the mechanism. Each `turnKind` has a
   `layout` that places slots in the system prompt, prefix or suffix.

@@ -765,6 +765,12 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
 
   agent = {
     id,
+    use(mech) {
+      // 有 onClose 时，机制先开始清理，随后才关闭生命周期。
+      if (closing) throw new Error("agent 已关闭");
+      lifecycle.assertOpen();
+      return assembly.use(mech);
+    },
     tools: {
       catalog(turnKind, grants): ExternalToolSpec[] {
         lifecycle.assertOpen();

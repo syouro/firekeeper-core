@@ -1314,6 +1314,8 @@ export interface ExternalToolRequest {
 }
 
 export interface Agent {
+  // 用清单里的原机制对象读取本实例的导出，不重新装配。
+  use<E>(mech: Mechanism<E>): E;
   readonly tools: {
     catalog(turnKind: string, grants?: readonly ToolGrant[]): ExternalToolSpec[];
     run(request: ExternalToolRequest): Promise<ToolResult>;
