@@ -226,8 +226,9 @@ export class OpenAICompatibleModel implements ModelPort {
   }
 
   async *stream(request: Parameters<ModelPort["stream"]>[0]): AsyncIterable<ModelChunk> {
+    // 短头值（如版本号 "1"）会误遮状态码和请求 ID。API 密钥始终参与脱敏。
     const capture = new ResponseDiagnostics(this.diagnosticProvider(), this.options.model,
-      [this.options.apiKey, ...this.headerValues]);
+      [this.options.apiKey, ...this.headerValues.filter(value => value.length >= 8)]);
     try { yield* this.request(request, capture); }
     catch (error) {
       const failure = openAIError(error);

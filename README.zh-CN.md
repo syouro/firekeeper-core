@@ -160,7 +160,9 @@ const model = new OpenAICompatibleModel({
 
 `OpenAICompatibleModel` 和 `DeepSeekModel` 在构造时复制 `defaultHeaders`。
 非法请求头会被拒绝，也不能用任何大小写形式覆盖 `Authorization` 或 `x-goog-api-key`。
-设置自定义请求头后，适配器会在诊断信息中隐藏头值，关闭 SDK 日志和自动重定向。
+设置自定义请求头后，适配器会关闭 SDK 日志和自动重定向。
+诊断信息按值匹配并隐藏长度至少为 8 个字符的自定义头值。较短的值可能原样出现。
+API 密钥的脱敏不受长度限制。
 
 ## 原语速查
 

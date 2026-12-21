@@ -162,8 +162,9 @@ no native Anthropic adapter.
 
 `OpenAICompatibleModel` and `DeepSeekModel` copy `defaultHeaders` at construction.
 Invalid headers and overrides of `Authorization` or `x-goog-api-key` in any
-case are rejected. With custom headers the adapter redacts their values in
-diagnostics, disables SDK logging and prevents automatic redirects.
+case are rejected. Custom headers disable SDK logging and automatic redirects.
+Diagnostics mask custom header values of at least 8 characters by exact match.
+Shorter values can appear in diagnostics. API keys are masked regardless of length.
 
 ## Primitives at a glance
 

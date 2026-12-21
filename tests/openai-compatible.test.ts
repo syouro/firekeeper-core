@@ -88,6 +88,20 @@ describe("defaultHeaders", () => {
     for (const value of [secret, agent, encodeURIComponent(agent)]) expect(text).not.toContain(value);
   });
 
+  it("短请求头值不破坏诊断数字，8 字符的头值和短 API 密钥仍脱敏", async () => {
+    const defaultHeaders = { "x-client-version": "1", "x-client": "demo123", "x-session": "abcd1234" };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({
+      error: { message: "HTTP 401 after 100 ms for demo123 abcd1234 key42" },
+    }), { status: 401, headers: { "content-type": "application/json", "x-request-id": "req-101" } }));
+    const model = new OpenAICompatibleModel({ ...options, apiKey: "key42", defaultHeaders });
+    await expect(collect(model)).rejects.toMatchObject({
+      message: expect.stringContaining("401"),
+      details: { status: 401, diagnostic: {
+        message: "HTTP 401 after 100 ms for demo123 [redacted] [redacted]", providerRequestId: "req-101",
+      } },
+    });
+  });
+
   it("流式空响应诊断也脱敏，截断仍保留错误码", async () => {
     const secret = "session-private-123";
     const create = () => new OpenAICompatibleModel({ ...options, defaultHeaders: { "x-session": secret } });
