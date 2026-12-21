@@ -41,7 +41,7 @@ SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:
 npm install better-sqlite3@12.10.0
 ```
 
-已发布的 `0.1.0` 还没有 `agent.use`、`defaultHeaders` 和英文提示词包。
+已发布的 `0.1.0` 还没有 `agent.use`、`defaultHeaders`、英文提示词包和 SQLite 运维方法。
 要试用本文全部示例，请在仓库根目录执行 `npm install` 和 `npm run build`，
 并把示例的 `.mjs` 文件放在这个目录。
 
@@ -191,7 +191,11 @@ API 密钥的脱敏不受长度限制。
 使用 TypeScript 时，可以从 `firekeeper-core` 导入类型 `BuiltinPromptKey`，
 用 `satisfies Partial<Record<BuiltinPromptKey, string>>` 检查内置键的拼写，再合并机制自定义键。
 
-装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)。
+使用 SQLite 时，可用 `new SqliteStore(path, { busyTimeoutMs: 5000 })` 设置锁等待时间，
+默认 5,000 毫秒。`store.checkpoint()` 默认以 `PASSIVE` 模式执行 WAL 检查点操作。
+备份时请先 `await store.backup(destinationPath)`，再关闭数据库。
+
+SQLite 运维、装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)。
 
 ## 可靠性与用量统计
 

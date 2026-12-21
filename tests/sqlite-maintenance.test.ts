@@ -1,0 +1,89 @@
+import { existsSync, linkSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { SqliteStore } from "../src/adapters/sqlite.js";
+
+let dir: string;
+const stores: SqliteStore[] = [];
+function open(path: string, options?: { busyTimeoutMs?: number }) {
+  const store = new SqliteStore(path, options);
+  stores.push(store);
+  return store;
+}
+
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "firekeeper-sqlite-")); });
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+it("文件库保持默认锁等待时间，可在构造时设为 0 或自定义毫秒数", () => {
+  const path = join(dir, "agent.db");
+  for (const busyTimeoutMs of [undefined, 0, 1234, 2147483647]) {
+    const store = open(path, busyTimeoutMs === undefined ? undefined : { busyTimeoutMs });
+    expect(store.sql.get("PRAGMA busy_timeout")).toEqual({ timeout: busyTimeoutMs ?? 5000 });
+    store.close();
+  }
+});
+
+it("无效 busyTimeoutMs 在建库前被拒绝", () => {
+  const path = join(dir, "invalid.db");
+  for (const busyTimeoutMs of [-1, 1.5, NaN, Infinity, 2147483648, Number.MAX_SAFE_INTEGER + 1, "0", null]) {
+    expect(() => Reflect.construct(SqliteStore, [path, { busyTimeoutMs }])).toThrow(/busyTimeoutMs/);
+  }
+  expect(existsSync(path)).toBe(false);
+});
+
+it("checkpoint 只接受四种模式，默认返回 WAL 帧统计，TRUNCATE 后帧数归零", () => {
+  const store = open(join(dir, "wal.db"));
+  store.ensureConversation("example", 42);
+  expect(store.checkpoint().log).toBeGreaterThan(0);
+  for (const mode of ["PASSIVE", "FULL", "RESTART"] as const) {
+    const result = store.checkpoint(mode);
+    expect(result.busy).toBe(0);
+    expect(result.checkpointed).toBe(result.log);
+  }
+  expect(store.checkpoint("TRUNCATE")).toEqual({ busy: 0, log: 0, checkpointed: 0 });
+  expect(() => Reflect.apply(store.checkpoint, store, ["INVALID"])).toThrow(/checkpoint/);
+});
+
+it.each(["file", "memory"])("%s 库可直接备份，重开副本还原备份时的状态", async source => {
+  const store = open(source === "memory" ? ":memory:" : join(dir, "agent.db"));
+  if (source === "memory") expect(store.checkpoint()).toEqual({ busy: 0, log: -1, checkpointed: -1 });
+  const id = store.getAgentId();
+  store.ensureConversation("demo", 42);
+  const address = { owner: "trial", key: "claimed", conversation: "demo" };
+  store.writeKv("session", address, "42", 42);
+  const copy = join(dir, "backup.db");
+  await expect(store.backup(copy)).resolves.toBeUndefined();
+  store.writeKv("session", address, "43", 43);
+  store.close();
+  const restored = open(copy);
+  expect(restored.getAgentId()).toBe(id);
+  expect(restored.conversation("demo")).toMatchObject({ id: "demo", createdAt: 42 });
+  expect(restored.readKv("session", address)).toBe("42");
+});
+
+it("拒绝备份到同一文件，保留驱动的目标路径错误", async () => {
+  const path = join(dir, "source.db");
+  const store = open(path);
+  const alias = join(dir, "alias.db");
+  linkSync(path, alias);
+  await expect(store.backup(path)).rejects.toThrow(/同一文件/);
+  await expect(store.backup(alias)).rejects.toThrow(/同一文件/);
+  await expect(store.backup(path + "\0copy")).rejects.toThrow(/目标文件路径/);
+  await expect(store.backup(join(dir, "missing", "backup.db"))).rejects.toThrow(/directory/);
+});
+
+it("关闭打断未完成的备份，稍后等待仍能拿到拒绝，关闭后两个操作都明确报错", async () => {
+  const store = open(join(dir, "source.db"));
+  const dest = join(dir, "interrupted.db");
+  const pending = store.backup(dest);
+  store.close();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await expect(pending).rejects.toThrow(/SqliteStore 已关闭.*backup/);
+  expect(() => store.checkpoint()).toThrow(/SqliteStore 已关闭.*checkpoint/);
+  await expect(store.backup(dest)).rejects.toThrow(/SqliteStore 已关闭.*backup/);
+  expect(existsSync(dest)).toBe(false);
+});

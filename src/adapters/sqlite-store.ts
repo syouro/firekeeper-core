@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { AcceptedInputRow, AcceptedInputState, AgentStore, AuxiliaryExecution, AuxiliaryExecutionStart, ConversationUsage, ConversationRow, ConversationSummary, KvAddress, KvSpace, MessageFilter, MessageOrigin, MessageRow, SchemaObject, SqlHandle, SqlRow, SqlValue, StoredRow, TimerRow, ToolPermit } from "../types.js";
 
@@ -253,6 +253,9 @@ export function withExistingSqlite<T>(path: string, mode: "read" | "write", work
   }
 }
 
+const CHECKPOINT_MODES = ["PASSIVE", "FULL", "RESTART", "TRUNCATE"] as const;
+type CheckpointResult = { busy: number; log: number; checkpointed: number };
+
 // 从 Hearth 的 sqlite-open 与会话 repo 抽取建库、稳定排序和事务写入；不带机制表。
 export class SqliteStore implements AgentStore {
   private readonly db: Database.Database;
@@ -260,9 +263,13 @@ export class SqliteStore implements AgentStore {
   readonly sql: SqlHandle;
   readonly kernelTables = KERNEL_TABLES;
 
-  constructor(path: string) {
+  constructor(path: string, { busyTimeoutMs = 5000 }: { busyTimeoutMs?: number } = {}) {
+    // better-sqlite3 以有符号 32 位毫秒数设置 SQLite 的锁等待时间。
+    if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 0x7fffffff) {
+      throw new RangeError("busyTimeoutMs 必须是 0 至 2147483647 的整数");
+    }
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-    this.db = new Database(path);
+    this.db = new Database(path, { timeout: busyTimeoutMs });
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.sql = sqlHandle(this.db);
@@ -576,6 +583,36 @@ export class SqliteStore implements AgentStore {
 
   deleteTimer(owner: string, key: string): void {
     this.db.prepare("DELETE FROM timers WHERE owner = ? AND key = ?").run(owner, key);
+  }
+
+  checkpoint(mode: typeof CHECKPOINT_MODES[number] = "PASSIVE"): CheckpointResult {
+    if (!this.db.open) throw new Error("SqliteStore 已关闭，不能执行 checkpoint");
+    if (!CHECKPOINT_MODES.includes(mode)) throw new TypeError(`checkpoint 模式必须是 ${CHECKPOINT_MODES.join(" / ")}`);
+    const [result] = this.db.pragma(`wal_checkpoint(${mode})`) as [CheckpointResult];
+    return result;
+  }
+
+  backup(destinationPath: string): Promise<void> {
+    const pending = this.backupToFile(destinationPath);
+    // close() 可在宿主等待结果前打断备份。先登记拒绝处理，仍把原 Promise 交给调用方。
+    void pending.catch(() => {});
+    return pending;
+  }
+
+  private async backupToFile(destinationPath: string): Promise<void> {
+    if (!this.db.open) throw new Error("SqliteStore 已关闭，不能执行 backup");
+    if (typeof destinationPath !== "string" || !destinationPath.trim() || destinationPath.includes("\0")) {
+      throw new TypeError("backup 需要有效的目标文件路径");
+    }
+    if (this.fileConnection && existsSync(destinationPath.trim()) && fileId(destinationPath) === this.fileConnection.fileId) {
+      throw new Error("backup 目标不能与源数据库是同一文件");
+    }
+    try {
+      await this.db.backup(destinationPath);
+    } catch (error) {
+      if (!this.db.open) throw new Error("SqliteStore 已关闭，backup 已中断", { cause: error });
+      throw error;
+    }
   }
 
   close(): void {

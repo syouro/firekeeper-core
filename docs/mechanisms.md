@@ -94,6 +94,26 @@ const promptOverrides = { ...PROMPTS_EN, ...custom, "trial.claim": "Claim a tria
 Pass `promptOverrides` in the plugs for the trial example. Without the trial
 mechanism, omit `"trial.claim"` to avoid an unregistered-key error.
 
+### SQLite maintenance
+
+These operations belong to `SqliteStore` from `firekeeper-core/adapters/sqlite`.
+Other `AgentStore` implementations need no changes.
+
+- `new SqliteStore(path, { busyTimeoutMs: 5000 })` sets the lock wait when
+  opening the connection. The default is 5,000 ms. The driver accepts integers
+  from 0 (no wait) through 2,147,483,647.
+- `store.checkpoint(mode)` runs a synchronous WAL checkpoint. The default
+  `PASSIVE` mode does not wait for readers or writers. `FULL`, `RESTART` and
+  `TRUNCATE` can wait for locks. Inspect `{ busy, log, checkpointed }` for
+  lock contention and frame counts. A `:memory:` store has no WAL and
+  returns `{ busy: 0, log: -1, checkpointed: -1 }`.
+- `await store.backup(destinationPath)` copies a file or memory database to
+  a separate file in an existing directory. Pick a fresh path to avoid
+  overwriting an earlier backup. No prior checkpoint is required.
+  Wait for completion before closing the store. Closing it during a backup
+  can interrupt the copy and reject the Promise. After close, `checkpoint`
+  throws and `backup` rejects.
+
 ## Tools and approvals
 
 A tool's `turnKinds` lists where it is available by default. An empty list

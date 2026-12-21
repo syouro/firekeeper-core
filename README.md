@@ -42,8 +42,9 @@ npm install better-sqlite3@12.10.0
 ```
 
 **Running this checkout.** The published `0.1.0` lacks `agent.use`,
-`defaultHeaders` and the English prompt pack. To try this revision, run `npm install`
-and `npm run build` in the repository and save the `.mjs` files at its root.
+`defaultHeaders`, the English prompt pack and SQLite maintenance methods.
+To try this revision, run `npm install` and `npm run build` in the repository
+and save the `.mjs` files at its root.
 
 For TypeScript, install `@types/node`, include `"types": ["node"]` in
 `compilerOptions` and set `module` and `moduleResolution` to `NodeNext`.
@@ -195,8 +196,12 @@ in the plugs. TypeScript callers can check built-in keys with
 `satisfies Partial<Record<BuiltinPromptKey, string>>` using the type from
 `firekeeper-core`. Add mechanism keys separately.
 
+For SQLite, `new SqliteStore(path, { busyTimeoutMs: 5000 })` sets the lock
+wait in milliseconds (5,000 by default). Use `store.checkpoint()` for a
+passive WAL checkpoint. Await `store.backup(destinationPath)` before closing.
+
 See the [mechanism guide](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)
-for registration, context, approvals, timers and delivery rules.
+for SQLite maintenance, registration, context, approvals, timers and delivery rules.
 
 ## Reliability & accounting
 
