@@ -341,7 +341,7 @@ export class Compressor {
       messages: request.messages.map(withoutElided),
       ...(request.system !== undefined ? { system: request.system } : {}),
       ...(run.signal ? { signal: run.signal } : {}),
-    }, { eventId: run.eventId, conversation: run.conversation, purpose: "compress" }, () => {
+    }, { eventId: run.eventId, conversation: run.conversation, purpose: "compress", hooks: run.hooks }, () => {
       if (!content.trim()) throw new ModelRequestError("摘要模型返回空结果，放弃本次压缩", { kind: "response" });
     });
     for await (const chunk of stream) {

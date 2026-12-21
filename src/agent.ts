@@ -561,7 +561,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       for await (const chunk of turnModels.stream(
         { messages: projectFor, system, ...(cacheBreaks ? { cacheBreaks } : {}),
           tools: available, signal: event.signal, turnKind: event.turnKind },
-        { eventId: event.id, conversation: event.conversation, purpose: "turn" }, validate, prepare, undefined,
+        { eventId: event.id, conversation: event.conversation, purpose: "turn", hooks }, validate, prepare, undefined,
         sources ? { round: round + 1, anchor: retry?.id ?? event.id, current: history.length,
           system, sources: [...sources, ...readings] } : undefined,
       )) {
@@ -603,7 +603,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           origin, ...(lands.onceKey !== undefined ? { onceKey: lands.onceKey } : {}), check,
         }));
         if (lands.to === "deliver" && landed.message) {
-          await notify(plugs, { ...landed.message, event: { id: event.id, by: event.by, source: event.source, turnKind: event.turnKind } });
+          await notify(plugs, { ...landed.message,
+            event: { id: event.id, by: event.by, source: event.source, turnKind: event.turnKind } }, hooks.onDelivered);
         }
         return { ...spoke, delivered: landed.delivered };
       }
@@ -917,10 +918,12 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     delivery: {
       post(item) {
         return lifecycle.operation(() => {
-          // 不是回合：不跑钩子、不推进槽；快照同 dispatch，在排队之前取。
+          // 不跑回合钩子、不推进槽。guard 在排队前取，投递观察者按出队时的开关选择。
           checkPost(item);
           const check = snapshotGuard(deliveryDeps, item.guard);
           return enqueue(item.conversation, async () => {
+            const observers = allHooks.onDelivered.length
+              ? liveHooks(allHooks, switches.live().mechanism).onDelivered : [];
             plugs.store.ensureConversation(item.conversation, plugs.clock.now());
             const landed = land(deliveryDeps, {
               conversation: item.conversation, kind: "assistant", content: item.content.trim(),
@@ -928,7 +931,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
               origin: { by: item.by, source: item.source, event: item.id },
               ...(item.onceKey !== undefined ? { onceKey: item.onceKey } : {}), check,
             });
-            if (landed.message) await notify(plugs, { ...landed.message, event: { id: item.id, by: item.by, source: item.source } });
+            if (landed.message) await notify(plugs, { ...landed.message,
+              event: { id: item.id, by: item.by, source: item.source } }, observers);
             return landed.delivered;
           });
         });

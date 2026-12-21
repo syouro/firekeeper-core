@@ -15,7 +15,7 @@ Choose where to put a rule by asking when it must run.
 | Check or replace arguments for one tool | `aroundTool` gate | Before confirmation and execution |
 | Tell the model about changing application state | A slot in a turn layout | During context assembly |
 | Save a result for the next turn | `afterTurn` observer | Before the next queued turn in that conversation |
-| Notify a channel of a committed message | Host plug `onDelivered` | After a successful `deliver` or `delivery.post` write |
+| Notify a channel of a committed message | `onDelivered` plug or observer | After a successful `deliver` or `delivery.post` write |
 | Schedule a reminder | `timerHandlers` and `ctx.timers` | When the clock reaches the scheduled time |
 
 ## Assembly and dependencies
@@ -163,8 +163,9 @@ blocked once its tool pipeline has started, even during confirmation.
 ## Hooks and order
 
 Set `kind` to `"gate"` to control execution or `"observe"` to inspect it.
-The turn-specific hooks require a nonempty `turnKinds` array of registered
-kinds. Session load and compression hooks take no `turnKinds`.
+`beforeTurn`, `aroundTool` and `afterTurn` require a nonempty `turnKinds` array
+of registered kinds. Model observers can omit it. Session load, compression
+and delivery hooks take no `turnKinds`.
 
 | `at` | Kind | Contract |
 | --- | --- | --- |
@@ -173,6 +174,9 @@ kinds. Session load and compression hooks take no `turnKinds`.
 | `aroundTool` | gate | Call `next()` or `next(args)` at most once. Return a tool result directly to block execution. Only the tool can set `end`. |
 | `aroundTool` | observe | Inspect the result and `ran` to distinguish execution from a skipped call. |
 | `afterTurn` | observe | Receives the event, outcome and turn messages, including gated and failed outcomes. |
+| `onModelAttempt` | observe | `run(info)` receives the attempt status, model and latest known usage, including failed and cancelled attempts. |
+| `onModelError` | observe | `run(info)` receives request identity, classified `details`, `outputStarted` and the retry `decision`. Only the host plug gets the raw `error`. |
+| `onDelivered` | observe | `run(message)` receives a committed `DeliveredMessage`. A direct post has no `event.turnKind`. |
 | `onCompress` | gate, `stage: "before"` | Return `{ cancel: true }` to skip compression, or supply an optional synchronous `commit`. |
 | `onCompress` | gate, `stage: "main"` | Replace the default summarizer. Return nonblank `content` and an optional synchronous `commit`. |
 | `onCompress` | observe | Runs after the summary commits. Only the main hook's owner can use `replaceSummary`. |
@@ -186,7 +190,19 @@ in the summary transaction. A thrown commit rolls it back.
 A queued turn needs a user-role message kind owned by the gate's mechanism.
 Only a fresh `inline` turn appends that queued input. The application decides
 when to process it. Observer errors go to the host's `onHookError` when
-configured. Model attempt and error callbacks belong in the host plugs.
+configured.
+
+For model requests and delivery, the host plug runs first. Mechanisms then
+receive independent snapshots in mount order, subject to the operation's
+switch snapshot. Treat the data as read-only. A throw or rejected promise
+from an observer leaves the outcome unchanged.
+
+Model observers run synchronously until their first await. The kernel
+does not wait for their promises. Update a budget counter synchronously
+if a later `beforeTurn` gate reads it. Omit `turnKinds` to include all
+requests. A filter matches the request's own kind, including auxiliary
+calls, and skips summaries without a kind. Count each `(requestId, attempt)`
+once across retries and fallback.
 
 ## Slots and context
 
@@ -261,8 +277,9 @@ For a spoken reply, choose the destination with `event.reply.to`.
 | `record` | Final message under a registered assistant-role `kind` | No |
 
 `agent.delivery.post(item)` queues a message directly without a model call
-or turn hooks. After insertion it awaits `onDelivered`, as does `deliver`.
-The callback receives a committed message. A callback error goes to
+or turn hooks. It selects enabled observers when the post leaves the queue.
+After insertion it awaits each `onDelivered` in order, as does `deliver`.
+Stale and duplicate messages skip notification. A callback error goes to
 `onHookError` and leaves the write intact. Do not await work queued behind
 the current operation in the same conversation.
 

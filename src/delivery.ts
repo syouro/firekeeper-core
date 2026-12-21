@@ -1,4 +1,4 @@
-import { report } from "./hooks.js";
+import { report, type HookSet } from "./hooks.js";
 import type { AgentPlugs, AgentStore, Clock, DeliverGuard, Delivered, DeliveredMessage, Message, MessageOrigin, Reply } from "./types.js";
 import type { ModelSignatures } from "./types.js";
 import type { Timeline } from "./timeline.js";
@@ -91,10 +91,16 @@ export function land(deps: DeliveryDeps, item: Landing): { delivered: Delivered;
 }
 
 // 时间线已经是真相来源：出口出错只报告，不改结局。
-export async function notify(plugs: Pick<AgentPlugs, "onDelivered" | "onHookError">, message: DeliveredMessage): Promise<void> {
-  if (!plugs.onDelivered) return;
-  try { await plugs.onDelivered(message); }
-  catch (error) { report(plugs.onHookError, { hook: "onDelivered", at: "delivery", error }); }
+export async function notify(plugs: Pick<AgentPlugs, "onDelivered" | "onHookError">, message: DeliveredMessage,
+  observers: HookSet["onDelivered"]): Promise<void> {
+  if (plugs.onDelivered) {
+    try { await plugs.onDelivered(observers.length ? structuredClone(message) : message); }
+    catch (error) { report(plugs.onHookError, { hook: "onDelivered", at: "delivery", error }); }
+  }
+  for (const { hook } of observers) {
+    try { await hook.run(Object.freeze(structuredClone(message))); }
+    catch (error) { report(plugs.onHookError, { hook: hook.id, at: hook.at, error }); }
+  }
 }
 
 export function checkPost(item: unknown): asserts item is { id: string; by: MessageOrigin["by"]; source: string; conversation: string; content: string; reasoning?: string; guard?: DeliverGuard; onceKey?: string } {

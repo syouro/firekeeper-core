@@ -26,7 +26,7 @@ function hookInfo(hook: HookDeclaration, owner: string): HookInfo {
   return {
     id: hook.id, owner, at: hook.at, kind: hook.kind,
     ...("stage" in hook ? { stage: hook.stage } : {}),
-    ...("turnKinds" in hook ? { turnKinds: [...hook.turnKinds] } : {}),
+    ...("turnKinds" in hook && hook.turnKinds !== undefined ? { turnKinds: [...hook.turnKinds] } : {}),
   };
 }
 

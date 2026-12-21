@@ -18,6 +18,9 @@ export interface HookSet {
   toolObservers: Owned<ToolObserveHook>[];
   afterTurn: Owned<AfterTurnHook>[];
   onSessionLoad: Owned<SessionLoadHook>[];
+  onModelAttempt: Owned<Extract<HookDeclaration, { at: "onModelAttempt" }>>[];
+  onModelError: Owned<Extract<HookDeclaration, { at: "onModelError" }>>[];
+  onDelivered: Owned<Extract<HookDeclaration, { at: "onDelivered" }>>[];
   // 已按 gateOrder 排好。
   compressBefore: Owned<CompressBeforeHook>[];
   compressMain?: Owned<CompressMainHook>;
@@ -29,10 +32,13 @@ const KINDS_OF: Record<HookDeclaration["at"], readonly string[]> = {
   aroundTool: ["gate", "observe"],
   afterTurn: ["observe"],
   onSessionLoad: ["observe"],
+  onModelAttempt: ["observe"],
+  onModelError: ["observe"],
+  onDelivered: ["observe"],
   onCompress: ["gate", "observe"],
 };
 
-function checkTurnKinds(hook: { turnKinds: unknown }, where: string, registered: ReadonlySet<string>): void {
+function checkTurnKinds(hook: { turnKinds?: unknown }, where: string, registered: ReadonlySet<string>): void {
   if (!Array.isArray(hook.turnKinds) || hook.turnKinds.length === 0) throw new Error(`${where}：turnKinds 不能为空`);
   for (const kind of hook.turnKinds) {
     if (typeof kind !== "string" || !kind.trim()) throw new Error(`${where}：turnKinds 里有空的回合种类`);
@@ -49,6 +55,9 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
   const toolObservers: Owned<ToolObserveHook>[] = [];
   const afterTurn: Owned<AfterTurnHook>[] = [];
   const onSessionLoad: Owned<SessionLoadHook>[] = [];
+  const onModelAttempt: HookSet["onModelAttempt"] = [];
+  const onModelError: HookSet["onModelError"] = [];
+  const onDelivered: HookSet["onDelivered"] = [];
   const compressObservers: Owned<CompressObserveHook>[] = [];
   let compressMain: Owned<CompressMainHook> | undefined;
   for (const { hook, owner } of declared) {
@@ -57,7 +66,7 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
     if (seen.has(hook.id)) throw new Error(`钩子 id 重复：${hook.id}`);
     seen.add(hook.id);
     const allowed = Object.hasOwn(KINDS_OF, hook.at) ? KINDS_OF[hook.at] : undefined;
-    if (!allowed) throw new Error(`${where}：at 必须是 beforeTurn / aroundTool / afterTurn / onSessionLoad / onCompress`);
+    if (!allowed) throw new Error(`${where}：at 必须是 ${Object.keys(KINDS_OF).join(" / ")}`);
     if (!allowed.includes(hook.kind)) throw new Error(`${where}：${hook.at} 只能是 ${allowed.join(" / ")}`);
     if (hook.at === "beforeTurn") { checkTurnKinds(hook, where, registered); gates.set(hook.id, { at: "beforeTurn", owned: { hook, owner } }); }
     else if (hook.at === "aroundTool") {
@@ -67,6 +76,15 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
     }
     else if (hook.at === "afterTurn") { checkTurnKinds(hook, where, registered); afterTurn.push({ hook, owner }); }
     else if (hook.at === "onSessionLoad") onSessionLoad.push({ hook, owner });
+    else if (hook.at === "onModelAttempt" || hook.at === "onModelError") {
+      if (hook.turnKinds !== undefined) checkTurnKinds(hook, where, registered);
+      if (hook.at === "onModelAttempt") onModelAttempt.push({ hook, owner });
+      else onModelError.push({ hook, owner });
+    }
+    else if (hook.at === "onDelivered") {
+      if ("turnKinds" in hook) throw new Error(`${where}：onDelivered 不声明 turnKinds`);
+      onDelivered.push({ hook, owner });
+    }
     else if (hook.kind === "gate") {
       const stage: unknown = hook.stage;
       if (stage === "before") gates.set(hook.id, { at: "onCompress", owned: { hook: hook as CompressBeforeHook, owner } });
@@ -95,7 +113,8 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
   }
   const missing = [...gates.keys()].filter(id => !listed.has(id));
   if (missing.length) throw new Error(`gate 钩子没有列进 gateOrder：${missing.join("、")}`);
-  return { gates: ordered, toolGates, toolObservers, afterTurn, onSessionLoad, compressBefore, ...(compressMain ? { compressMain } : {}), compressObservers };
+  return { gates: ordered, toolGates, toolObservers, afterTurn, onSessionLoad, onModelAttempt, onModelError,
+    onDelivered, compressBefore, ...(compressMain ? { compressMain } : {}), compressObservers };
 }
 
 // 一回合用的钩子：关掉的机制的全部跳过；主段关了就跑核的默认做法。
@@ -105,6 +124,7 @@ export function liveHooks(hooks: HookSet, enabled: (mechanism: string) => boolea
   return {
     gates: keep(hooks.gates), toolGates: keep(hooks.toolGates), toolObservers: keep(hooks.toolObservers),
     afterTurn: keep(hooks.afterTurn), onSessionLoad: keep(hooks.onSessionLoad),
+    onModelAttempt: keep(hooks.onModelAttempt), onModelError: keep(hooks.onModelError), onDelivered: keep(hooks.onDelivered),
     compressBefore: keep(hooks.compressBefore), ...(main ? { compressMain: main } : {}), compressObservers: keep(hooks.compressObservers),
   };
 }

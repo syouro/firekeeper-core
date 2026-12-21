@@ -41,7 +41,8 @@ SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:
 npm install better-sqlite3@12.10.0
 ```
 
-已发布的 `0.1.0` 还没有 `agent.use`、`defaultHeaders`、英文提示词包和 SQLite 运维方法。
+已发布的 `0.1.0` 还没有 `agent.use`、`defaultHeaders`、英文提示词包、SQLite 运维方法，
+也不支持机制观察模型请求和投递。
 要试用本文全部示例，请在仓库根目录执行 `npm install` 和 `npm run build`，
 并把示例的 `.mjs` 文件放在这个目录。
 
@@ -205,10 +206,15 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 
 `ToolConfirmer` 返回的 Promise 只存在于内存。收到取消信号时，确认器应返回
 `"interrupted"`。重启后仍挂起的审批应按中断处理。进程崩溃后，核无法补记决定或恢复等待。
+确认器抛错或返回的 Promise 被拒绝时，工具不会执行，原始异常只交给宿主的 `onHookError`。
 
-统计用量时只用宿主的 `onModelAttempt(info)`。主请求、辅助请求和压缩请求都按
+统计用量时，在宿主或一个机制里用 `onModelAttempt` 记一次账。主请求、辅助请求和压缩请求都按
 `(requestId, attempt)` 尽力上报一次，覆盖重试、回退和失败。
 成功请求的用量也可能出现在回合总计里，两边相加会重复计算。
+
+核先调用宿主回调，再按挂载顺序调用已启用机制的观察钩子。
+`onModelAttempt` 和 `onModelError` 同步触发，核不等待返回的 Promise，预算计数应在同步段更新。
+只有宿主能收到模型原始异常。`deliver` 和 `delivery.post` 写入成功后会依次等待 `onDelivered`。
 
 - `usage: null` 表示用量未知，缺少缓存命中数也表示未知。自定义端口可以用
   `request.reportUsage?.(usage, modelName)` 上报累计值，以此回调或元数据中最后收到的有效值为准。

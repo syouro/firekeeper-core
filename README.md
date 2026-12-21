@@ -42,7 +42,8 @@ npm install better-sqlite3@12.10.0
 ```
 
 **Running this checkout.** The published `0.1.0` lacks `agent.use`,
-`defaultHeaders`, the English prompt pack and SQLite maintenance methods.
+`defaultHeaders`, the English prompt pack, SQLite maintenance methods
+and mechanism observers for model requests and delivery.
 To try this revision, run `npm install` and `npm run build` in the repository
 and save the `.mjs` files at its root.
 
@@ -213,11 +214,18 @@ Streamed text is provisional until `turn.outcome` settles to `spoke`, `silent`,
 `ToolConfirmer` returns an in-memory Promise. On cancellation the confirmer
 should resolve to `"interrupted"`. Treat approvals still pending at restart
 as interrupted. The kernel cannot resume them or record a decision after a crash.
+If the confirmer throws or rejects, the tool stays blocked. Only the host's
+`onHookError` receives the exception.
 
-Use the host's `onModelAttempt(info)` alone for usage accounting. It reports
+Count usage in one `onModelAttempt` host plug or mechanism observer. It reports
 once per `(requestId, attempt)` on a best-effort basis across main, auxiliary
 and compression requests, including retries, fallback and failures. Adding
 outcome totals would double-count successful usage.
+
+The host runs first, then enabled mechanisms in mount order. Model observers
+(`onModelAttempt`, `onModelError`) run without waiting for promises, so update
+budget counters synchronously. Only the host gets the raw model error.
+`deliver` and `delivery.post` await `onDelivered` after a successful write.
 
 - `usage: null` and absent cache counts mean unknown. Custom ports can call
   `request.reportUsage?.(usage, modelName)` with cumulative counts. The latest

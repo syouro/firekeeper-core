@@ -1,12 +1,35 @@
 import { randomUUID } from "node:crypto";
 import { errorText, TurnError } from "./failure.js";
+import { report, type HookSet } from "./hooks.js";
 import { modelErrorDetails, validateModelErrorDetails } from "./model-error.js";
-import type { AgentPlugs, Clock, ContextAttempt, ModelChunk, ModelErrorInfo, ModelPort, ModelRetryDecision,
+import type { AgentPlugs, Clock, ContextAttempt, ModelChunk, ModelErrorDetails, ModelErrorInfo, ModelPort, ModelRetryDecision,
   ModelRetryPolicy, ModelAttemptInfo, ModelUsage } from "./types.js";
 
 type Request = Omit<Parameters<ModelPort["stream"]>[0], "reportUsage">;
-type Context = Pick<ModelErrorInfo, "eventId" | "conversation" | "purpose"> & { auxiliary?: boolean };
+type Context = Pick<ModelErrorInfo, "eventId" | "conversation" | "purpose"> & {
+  auxiliary?: boolean;
+  hooks?: Pick<HookSet, "onModelAttempt" | "onModelError">;
+};
 const retryable = new Set(["network", "timeout", "rate-limit", "server", "interrupted"]);
+
+// 按顺序进入每个观察者的同步段。异步失败只报告，不阻塞重试或下一轮请求。
+function observe(onError: AgentPlugs["onHookError"], at: "onModelAttempt" | "onModelError",
+  hook: string, invoke: () => void | Promise<void>): void {
+  const failed = (error: unknown) => report(onError, { at, hook, error });
+  try { void Promise.resolve(invoke()).catch(failed); }
+  catch (error) { failed(error); }
+}
+
+// 自定义端口可能在 details 上附带原始异常等额外属性，只投影已校验的分类字段。
+function observerDetails({ kind, status, code, retryAfterMs, diagnostic }: ModelErrorDetails): Readonly<ModelErrorDetails> {
+  return Object.freeze({
+    kind,
+    ...(status !== undefined ? { status } : {}),
+    ...(code !== undefined ? { code } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(diagnostic ? { diagnostic: structuredClone(diagnostic) } : {}),
+  });
+}
 
 function policyOf(value: ModelRetryPolicy | undefined, fallback: ModelPort | undefined): Required<ModelRetryPolicy> | undefined {
   if (value === undefined) return undefined;
@@ -69,6 +92,7 @@ export class ModelRequests {
   private readonly fallback: ModelPort | undefined;
   private readonly report: AgentPlugs["onModelError"];
   private readonly reportAttempt: AgentPlugs["onModelAttempt"];
+  private readonly onHookError: AgentPlugs["onHookError"];
   private readonly reportResponse: AgentPlugs["onModelResponseDiagnostic"];
   private readonly reportTurn: AgentPlugs["onTurnDiagnostic"];
   private readonly capture: AgentPlugs["onContextAttempt"];
@@ -76,7 +100,7 @@ export class ModelRequests {
 
   constructor(policy: ModelRetryPolicy | undefined,
     plugs: Pick<AgentPlugs, "model" | "fallbackModel" | "onModelError" | "onModelResponseDiagnostic"
-      | "onTurnDiagnostic" | "onContextAttempt" | "clock" | "readModelRetry" | "onModelAttempt">,
+      | "onTurnDiagnostic" | "onContextAttempt" | "clock" | "readModelRetry" | "onModelAttempt" | "onHookError">,
     forRequestFallback?: () => ModelPort | undefined) {
     this.readRetry = plugs.readModelRetry;
     this.forRequestFallback = forRequestFallback;
@@ -86,6 +110,7 @@ export class ModelRequests {
     this.capture = plugs.onContextAttempt;
     this.report = plugs.onModelError;
     this.reportAttempt = plugs.onModelAttempt;
+    this.onHookError = plugs.onHookError;
     this.reportResponse = plugs.onModelResponseDiagnostic;
     this.reportTurn = plugs.onTurnDiagnostic;
     this.clock = plugs.clock;
@@ -97,7 +122,7 @@ export class ModelRequests {
     const policy: ModelRetryPolicy | undefined = this.policy && { ...this.policy, fallbackAttempts: 0 };
     return new ModelRequests(policy, { model: port ?? this.primary, clock: this.clock, onModelError: this.report,
       onModelResponseDiagnostic: this.reportResponse, onContextAttempt: this.capture,
-      onModelAttempt: this.reportAttempt,
+      onModelAttempt: this.reportAttempt, onHookError: this.onHookError,
       onTurnDiagnostic: this.reportTurn, readModelRetry: this.readRetry }, fallback);
   }
 
@@ -114,7 +139,12 @@ export class ModelRequests {
     detail?: Pick<ContextAttempt, "round" | "anchor" | "sources" | "system" | "current">,
   ): AsyncIterable<ModelChunk> {
     const { signal, ...data } = request;
-    const { auxiliary = false, ...identity } = context;
+    const { auxiliary = false, hooks, ...identity } = context;
+    const matches = ({ hook }: { hook: { turnKinds?: string[] } }) => hook.turnKinds === undefined
+      || (request.turnKind !== undefined && hook.turnKinds.includes(request.turnKind));
+    const attempts = hooks?.onModelAttempt.filter(matches) ?? [];
+    const errors = hooks?.onModelError.filter(matches) ?? [];
+    const hasAttemptObservers = Boolean(this.reportAttempt || attempts.length);
     signal?.throwIfAborted();
     // 每次给端口一份副本，失败端口不能污染下一次的输入或原历史。
     // 有独立投影时，各次请求会复制投影结果，原消息无需同时复制。
@@ -176,11 +206,11 @@ export class ModelRequests {
         iterator = port.stream({
           ...input,
           ...(transportObserver ? { transportObserver } : {}),
-          ...(this.reportAttempt ? { reportUsage } : {}),
+          ...(hasAttemptObservers ? { reportUsage } : {}),
         })[Symbol.asyncIterator]();
         while (true) {
           const next = await iterator.next();
-          if (this.reportAttempt && !next.done && next.value.type === "metadata") {
+          if (hasAttemptObservers && !next.done && next.value.type === "metadata") {
             model = next.value.model;
             if (next.value.usage) usage = { ...next.value.usage };
           }
@@ -213,24 +243,33 @@ export class ModelRequests {
           decision = delayMs > p.maxWaitMs - waited ? stop("wait-budget")
             : { action: attempt < primaryAttempts ? "retry" : "fallback", nextAttempt: attempt + 1, delayMs };
         }
-        try {
-          void Promise.resolve(this.report?.({ ...observation, error, details: Object.freeze({ ...details }),
-            outputStarted, decision: { ...decision } })).catch(() => {});
-        } catch { /* 报告出口不能改变模型策略或最终结局。 */ }
+        const info = { ...observation, outputStarted, decision };
+        if (this.report) observe(this.onHookError, "onModelError", "onModelError", () => this.report?.({
+          ...info, error, decision: { ...info.decision },
+          details: Object.freeze({ ...details,
+            ...(details.diagnostic ? { diagnostic: structuredClone(details.diagnostic) } : {}) }),
+        }));
+        for (const { hook } of errors) {
+          observe(this.onHookError, hook.at, hook.id, () => hook.run(Object.freeze({
+            ...info, decision: { ...info.decision }, details: observerDetails(details),
+          })));
+        }
         if (decision.action === "stop") throw new TurnError("model", errorText(error));
       } finally {
         if (!finished) {
           try { await iterator?.return?.(); } catch { /* 清理错误不覆盖原错误或取消原因。 */ }
         }
         // 帧、metadata 与校验错误共用退出点。重复帧为累计值，不逐帧相加。
-        if (this.reportAttempt) {
-          try {
-            const info: ModelAttemptInfo = {
-              ...observation, auxiliary, status, model, usage,
-              ...(truncated ? { finishReason: "length" } : {}),
-            };
-            void Promise.resolve(this.reportAttempt(info)).catch(() => { /* 观察失败不改变结局。 */ });
-          } catch { /* 同步观察异常也不打断重试。 */ }
+        if (hasAttemptObservers) {
+          const info: ModelAttemptInfo = {
+            ...observation, auxiliary, status, model, usage,
+            ...(truncated ? { finishReason: "length" } : {}),
+          };
+          if (this.reportAttempt) observe(this.onHookError, "onModelAttempt", "onModelAttempt",
+            () => this.reportAttempt?.(attempts.length ? structuredClone(info) : info));
+          for (const { hook } of attempts) {
+            observe(this.onHookError, hook.at, hook.id, () => hook.run(Object.freeze(structuredClone(info))));
+          }
         }
       }
       signal?.throwIfAborted();

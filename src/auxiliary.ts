@@ -162,7 +162,7 @@ export class AuxiliaryRunner {
         system: request.system, messages: input, tools: available, signal, turnKind: request.turnKind,
       },
         { eventId: event.id, conversation: event.conversation, purpose: scope ? "turn" : "compress",
-          auxiliary: true }, () => {
+          auxiliary: true, hooks: d.hooks }, () => {
           if (calls.length && !available) {
             if (!state.denied) throw new ModelRequestError("未提供工具时模型仍返回工具调用", { kind: "response" });
             calls.length = 0;

@@ -889,8 +889,16 @@ export interface CompressCommit { commit?(): void }
 export type CompressBeforeResult = undefined | { cancel: true } | CompressCommit;
 export type CompressMainResult = CompressCommit & { content: string };
 
-// id 以 `<机制 id>.` 开头；turnKinds 必须显式列出，不能为空。
+// id 以 `<机制 id>.` 开头。回合钩子必须列出 turnKinds，模型观察可省略。
 export type HookDeclaration =
+  // 模型观察同步触发，不等待 Promise。省略 turnKinds 时也接收没有回合种类的压缩请求。
+  | { id: string; at: "onModelAttempt"; kind: "observe"; turnKinds?: string[];
+      run(info: Readonly<ModelAttemptInfo>): void | Promise<void> }
+  | { id: string; at: "onModelError"; kind: "observe"; turnKinds?: string[];
+      run(info: Readonly<Omit<ModelErrorInfo, "error">>): void | Promise<void> }
+  // deliver 和 delivery.post 落地后依次等待。后者没有回合种类。
+  | { id: string; at: "onDelivered"; kind: "observe";
+      run(message: Readonly<DeliveredMessage>): void | Promise<void> }
   | { id: string; at: "beforeTurn"; kind: "gate"; turnKinds: string[];
       run(ctx: { event: TurnEventView; signal?: AbortSignal }): GateResult | Promise<GateResult> }
   // 包住一次调用：不调 next 就是拦下；next(新参数) 是改参数；改返回值是改结果（不能改 end）。
@@ -1141,7 +1149,7 @@ export interface AgentPlugs {
   beginOperation?(operation: Readonly<AgentOperation>): () => void;
   // 核没有日志端口：observe 钩子的错交给外层；没配就吞掉，回合照常。
   onHookError?(info: HookErrorInfo): void;
-  // deliver 落地成功后调一次，等它跑完才交回结局；出错交给 onHookError，不改结局。没配 = 只落时间线。
+  // deliver 或 delivery.post 落地后先等待宿主，再依次等待机制观察者。出错交给 onHookError，不改结局。
   onDelivered?(message: DeliveredMessage): void | Promise<void>;
 }
 
@@ -1173,6 +1181,7 @@ export interface HookErrorInfo {
   // timer 时 hook 是处理函数 id。
   // 机制收尾时 hook 是机制 id。
   at: "afterTurn" | "onSessionLoad" | "aroundTool" | "slot" | "onCompress" | "delivery" | "timer" | "scheduler"
+    | "onModelAttempt" | "onModelError" | "onDelivered"
     | "confirmer" | "inputContext" | "onClose" | "beforeConversationRemove" | "afterConversationRemove";
   error: unknown;
   // 定时器错误带出运行身份与阶段，调用方不必解析文字或再次读库。
