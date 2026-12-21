@@ -2,7 +2,7 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.2] - Unreleased
 
 ### Added
 
@@ -12,6 +12,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `SystemClock` now keeps Node.js alive during model retry and fallback
+  delays, so a standalone script can await the turn outcome. Cancellation
+  and agent shutdown clear the wait. Scheduled tasks still allow Node.js
+  to exit. Custom clocks can ignore the optional `keepAlive` setting.
 - Static retry policies now honor `selectFallbackModel`. With no selector,
   `readModelRetry` can use `fallbackModel` for eligible main requests, including
   tool continuations. These combinations can now send requests to a backup
