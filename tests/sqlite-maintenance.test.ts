@@ -1,7 +1,8 @@
 import { existsSync, linkSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SqliteStore } from "../src/adapters/sqlite.js";
 
 let dir: string;
@@ -63,6 +64,23 @@ it.each(["file", "memory"])("%s 库可直接备份，重开副本还原备份时
   expect(restored.getAgentId()).toBe(id);
   expect(restored.conversation("demo")).toMatchObject({ id: "demo", createdAt: 42 });
   expect(restored.readKv("session", address)).toBe("42");
+});
+
+it("备份用同一个去除首尾空白的路径检查源文件和调用驱动", async () => {
+  const source = join(dir, "source.db");
+  const dest = join(dir, "backup copy.db");
+  const store = open(source);
+  const agentId = store.getAgentId();
+  const backup = vi.spyOn(Database.prototype, "backup");
+  try {
+    await expect(store.backup(`  ${source} `)).rejects.toThrow(/同一文件/);
+    expect(backup).not.toHaveBeenCalled();
+    await store.backup(`  ${dest} \t`);
+    expect(backup).toHaveBeenCalledWith(dest);
+    expect(open(dest).getAgentId()).toBe(agentId);
+  } finally {
+    backup.mockRestore();
+  }
 });
 
 it("拒绝备份到同一文件，保留驱动的目标路径错误", async () => {

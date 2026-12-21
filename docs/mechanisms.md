@@ -108,7 +108,8 @@ Other `AgentStore` implementations need no changes.
   lock contention and frame counts. A `:memory:` store has no WAL and
   returns `{ busy: 0, log: -1, checkpointed: -1 }`.
 - `await store.backup(destinationPath)` copies a file or memory database to
-  a separate file in an existing directory. Pick a fresh path to avoid
+  a separate file in an existing directory. Leading and trailing whitespace
+  is trimmed before checking and writing the path. Pick a fresh path to avoid
   overwriting an earlier backup. No prior checkpoint is required.
   Wait for completion before closing the store. Closing it during a backup
   can interrupt the copy and reject the Promise. After close, `checkpoint`

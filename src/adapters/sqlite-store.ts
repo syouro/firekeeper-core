@@ -225,7 +225,7 @@ const fileConnections = new Set<FileConnection>();
 const collectedConnection = new FinalizationRegistry<FileConnection>(entry => fileConnections.delete(entry));
 
 function fileId(path: string): string {
-  const { dev, ino } = statSync(path.trim(), { bigint: true });
+  const { dev, ino } = statSync(path, { bigint: true });
   return `${dev}:${ino}`;
 }
 
@@ -233,7 +233,7 @@ function fileId(path: string): string {
 export function withExistingSqlite<T>(path: string, mode: "read", work: (sql: Pick<SqlHandle, "get" | "all">) => T): T;
 export function withExistingSqlite<T>(path: string, mode: "write", work: (sql: SqlHandle) => T): T;
 export function withExistingSqlite<T>(path: string, mode: "read" | "write", work: (sql: SqlHandle) => T): T {
-  const id = fileId(path);
+  const id = fileId(path.trim());
   let borrowed: Database.Database | undefined;
   for (const entry of fileConnections) {
     if (entry.fileId !== id) continue;
@@ -286,7 +286,7 @@ export class SqliteStore implements AgentStore {
       })();
     }
     if (!this.db.memory) {
-      this.fileConnection = { fileId: fileId(path), database: new WeakRef(this.db) };
+      this.fileConnection = { fileId: fileId(path.trim()), database: new WeakRef(this.db) };
       fileConnections.add(this.fileConnection);
       collectedConnection.register(this.db, this.fileConnection, this.fileConnection);
     }
@@ -601,14 +601,15 @@ export class SqliteStore implements AgentStore {
 
   private async backupToFile(destinationPath: string): Promise<void> {
     if (!this.db.open) throw new Error("SqliteStore 已关闭，不能执行 backup");
-    if (typeof destinationPath !== "string" || !destinationPath.trim() || destinationPath.includes("\0")) {
+    const destination = typeof destinationPath === "string" ? destinationPath.trim() : "";
+    if (!destination || destination.includes("\0")) {
       throw new TypeError("backup 需要有效的目标文件路径");
     }
-    if (this.fileConnection && existsSync(destinationPath.trim()) && fileId(destinationPath) === this.fileConnection.fileId) {
+    if (this.fileConnection && existsSync(destination) && fileId(destination) === this.fileConnection.fileId) {
       throw new Error("backup 目标不能与源数据库是同一文件");
     }
     try {
-      await this.db.backup(destinationPath);
+      await this.db.backup(destination);
     } catch (error) {
       if (!this.db.open) throw new Error("SqliteStore 已关闭，backup 已中断", { cause: error });
       throw error;
