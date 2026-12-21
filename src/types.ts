@@ -500,7 +500,7 @@ export interface ToolContext {
   agentId: string;
   conversation: string;
   readonly acceptedInput?: Readonly<AcceptedInputRef>;
-  // 已接纳的聊天工具可以登记同库同步写入，只有本次调用和整条主回复都成功才提交。
+  // 允许提交且输入已接纳时可以登记同库同步写入，只有本次调用和整条主回复都成功才提交。
   onSpokeCommit?(write: (sql: SqlHandle) => undefined): void;
   // 同一个工具在不同回合里可以有不同做法。
   turnKind: string;
@@ -592,6 +592,10 @@ export interface ToolGrant {
 }
 
 export interface TurnKindDeclaration {
+  // 用户 inline 输入接纳后，允许工具登记主回复事务写入。默认仅 chat 开启。
+  allowSpokeCommit?: boolean;
+  // 允许用户 inline 回合动态选择备用端口。默认 chat 和 group-chat 开启。
+  allowDynamicFallback?: boolean;
   // 只放行 caller 的空回复。
   allowEmptyReply?: true;
   // 显式选择已登记的历史窗口视图；不选择时保持原读法。
@@ -1458,6 +1462,8 @@ export interface ToolPageEntry {
 
 export interface TurnKindInfo {
   id: string;
+  allowSpokeCommit: boolean;
+  allowDynamicFallback: boolean;
   allowEmptyReply?: true;
   modelView?: string;
   // 已展开 extends；extends 只作记录。

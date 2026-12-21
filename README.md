@@ -198,6 +198,15 @@ passive WAL checkpoint. Await `store.backup(destinationPath)` before closing.
 See the [mechanism guide](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)
 for SQLite maintenance, registration, context, approvals, timers and delivery rules.
 
+### Turn capabilities
+
+Set `turnKinds: { work: { allowSpokeCommit: true, allowDynamicFallback: true } }`
+to opt a custom kind into both capabilities for user events with inline replies.
+The first lets tools register writes with `ctx.onSpokeCommit` after input
+acceptance. The second allows dynamic fallback selection. By default `chat`
+enables both, `group-chat` enables only dynamic fallback and other kinds
+enable neither. Set either flag to `false` to opt out.
+
 ## Reliability & accounting
 
 Use a fresh event ID per dispatch. Turns in one conversation run in order.

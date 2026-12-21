@@ -193,6 +193,13 @@ API 密钥的脱敏不受长度限制。
 
 SQLite 运维、装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)。
 
+### 回合能力
+
+用 `turnKinds: { work: { allowSpokeCommit: true, allowDynamicFallback: true } }`
+给自定义回合开启两项能力。两项都要求用户发起且原路回复（`by: "user"`、`reply.to: "inline"`）。
+前者允许工具在输入接纳后通过 `ctx.onSpokeCommit` 登记写入，后者允许动态选择备用模型。
+`chat` 默认都开启，`group-chat` 默认只开动态备用，其他种类默认都关闭。可分别设为 `false` 关闭。
+
 ## 可靠性与用量统计
 
 每次分发都用新的事件 ID。同一会话的回合依次执行。流式文本可能不完整，

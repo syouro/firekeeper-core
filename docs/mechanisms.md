@@ -115,6 +115,27 @@ Other `AgentStore` implementations need no changes.
   can interrupt the copy and reject the Promise. After close, `checkpoint`
   throws and `backup` rejects.
 
+## Turn capabilities
+
+Set these optional booleans independently on each `manifest.turnKinds` entry.
+The kernel validates them at startup. Check the resolved values in
+`agent.describe().turnKinds`.
+
+| Flag | `chat` | `group-chat` | Other kinds |
+| --- | --- | --- | --- |
+| `allowSpokeCommit` | true | false | false |
+| `allowDynamicFallback` | true | true | false |
+
+Both require `by: "user"` and `reply.to: "inline"`. Dynamic fallback lets
+the host select a backup for the turn. It does not enable retries by itself.
+
+With `allowSpokeCommit`, ordinary tools see `ctx.onSpokeCommit` after the
+kernel accepts the input. During execution, register a synchronous callback
+that writes through the supplied SQL handle and returns `undefined`. The
+kernel runs it in the main reply transaction only if the tool succeeds
+and the turn commits a `spoke` reply. A thrown error rolls back the transaction.
+Direct host calls and auxiliary tools cannot register these writes.
+
 ## Tools and approvals
 
 A tool's `turnKinds` lists where it is available by default. An empty list

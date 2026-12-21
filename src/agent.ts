@@ -277,8 +277,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       by: event.by, source: event.source, turnKind: event.turnKind, conversation: event.conversation, replyTo: reply.to,
     };
     const selectFallback = plugs.selectFallbackModel;
-    const canFallback = event.by === 'user' && reply.to === 'inline'
-      && (event.turnKind === 'chat' || event.turnKind === 'group-chat');
+    const canFallback = accepts && declared.allowDynamicFallback;
     const turnModels = models.forTurn(plugs.selectTurnModel?.(modelInput),
       canFallback && selectFallback ? () => selectFallback(modelInput) : undefined);
     // 开关入口读一次，整回合用这一份：中途改的下一回合生效。
@@ -455,7 +454,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       [...historyItems, ...inputItems], prompts);
     const toolOutcomes = options?.recordToolOutcomes && reply.to === "inline"
       ? new Map<Message, StoredToolOutcome>() : undefined;
-    const spokeWrites: SpokeWrite[] | undefined = state.accepted && event.turnKind === "chat" ? [] : undefined;
+    const spokeWrites: SpokeWrite[] | undefined = state.accepted && declared.allowSpokeCommit ? [] : undefined;
     const persist = (kind: "spoke" | "silent") => {
       const accepted = state.accepted;
       const outcomes = toolOutcomes && messages.slice(turnBase).map(message => toolOutcomes.get(message));

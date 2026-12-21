@@ -63,6 +63,8 @@ export function describeStatic(input: DescribeInput): Static {
     }));
     return {
       id,
+      allowSpokeCommit: plan.allowSpokeCommit,
+      allowDynamicFallback: plan.allowDynamicFallback,
       ...(plan.allowEmptyReply ? { allowEmptyReply: true as const } : {}),
       ...(declaration.modelView !== undefined ? { modelView: declaration.modelView } : {}),
       layout: {

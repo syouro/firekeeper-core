@@ -19,6 +19,8 @@ export interface ProjectedTool extends OwnedTool {
 }
 
 export interface TurnKindPlan {
+  allowSpokeCommit: boolean;
+  allowDynamicFallback: boolean;
   allowEmptyReply?: true;
   tools: Map<string, ProjectedTool>;
   // 启动时拼好，回合里只读。
@@ -134,6 +136,11 @@ export function planTurnKinds(
   const byName = new Map(tools.map(item => [item.tool.name, item]));
   const plans = new Map<string, TurnKindPlan>();
   for (const [kind, declaration] of Object.entries(declared)) {
+    for (const key of ["allowSpokeCommit", "allowDynamicFallback"] as const) {
+      if (declaration[key] !== undefined && typeof declaration[key] !== "boolean") {
+        throw new Error(`回合种类 ${kind} 的 ${key} 必须是布尔值`);
+      }
+    }
     if (declaration.allowEmptyReply !== undefined && declaration.allowEmptyReply !== true) {
       throw new Error(`回合种类 ${kind} 的 allowEmptyReply 必须为 true`);
     }
@@ -162,6 +169,9 @@ export function planTurnKinds(
       });
     }
     plans.set(kind, {
+      // 仅在声明缺省时保留 0.1.x 的按名称约定。
+      allowSpokeCommit: declaration.allowSpokeCommit ?? (kind === "chat"),
+      allowDynamicFallback: declaration.allowDynamicFallback ?? (kind === "chat" || kind === "group-chat"),
       tools: projected, specs: [...projected.values()].map(item => spec(item, prompts)),
       maxToolRounds: declaration.maxToolRounds ?? defaultRounds,
       ...(declaration.allowEmptyReply ? { allowEmptyReply: true } : {}),
