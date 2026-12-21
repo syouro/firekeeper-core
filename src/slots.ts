@@ -189,7 +189,10 @@ export class Slots {
           if (inArea.has(id)) throw new Error(`${where}：${area} 里重复：${id}`);
           inArea.add(id);
           const mode = owned.slot.refresh.mode;
-          if (!ALLOWED[area].includes(mode)) throw new Error(`${where}：${mode} 的槽 ${id} 不能放在 ${area}`);
+          if (!ALLOWED[area].includes(mode)) {
+            const allowed = AREAS.filter(candidate => ALLOWED[candidate].includes(mode));
+            throw new Error(`${where}：${mode} 的槽 ${id} 不能放在 ${area}，可用区域为 ${allowed.join("、")}`);
+          }
           placed.set(id, [...(placed.get(id) ?? []), area]);
         }
       }

@@ -41,8 +41,8 @@ The SQLite adapter requires the optional native driver, including for
 npm install better-sqlite3@12.10.0
 ```
 
-**Running this checkout.** The published `0.1.0` lacks `agent.use` and
-`defaultHeaders`. To try all examples with this revision, run `npm install`
+**Running this checkout.** The published `0.1.0` lacks `agent.use`,
+`defaultHeaders` and the English prompt pack. To try this revision, run `npm install`
 and `npm run build` in the repository and save the `.mjs` files at its root.
 
 For TypeScript, install `@types/node`, include `"types": ["node"]` in
@@ -189,8 +189,13 @@ implementations and callbacks in the plugs.
 2. List each gate exactly once in `gateOrder`, except the `onCompress` main stage.
 3. A tool with `actions` needs exactly one distinct description placeholder, `{{actions}}`.
 
-Most built-in prompts are in Chinese. Use `promptOverrides` to translate them,
-as in the first example. See the [mechanism guide](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)
+Most built-in prompts default to Chinese. For English, import `PROMPTS_EN`
+from `firekeeper-core/prompts/en` and pass `promptOverrides: { ...PROMPTS_EN, ...custom }`
+in the plugs. TypeScript callers can check built-in keys with
+`satisfies Partial<Record<BuiltinPromptKey, string>>` using the type from
+`firekeeper-core`. Add mechanism keys separately.
+
+See the [mechanism guide](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)
 for registration, context, approvals, timers and delivery rules.
 
 ## Reliability & accounting

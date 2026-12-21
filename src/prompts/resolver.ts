@@ -3,7 +3,7 @@ import { DEFAULTS } from "./defaults.js";
 import { REGISTRY } from "./registry.js";
 
 function kernelPrompts(): PromptEntry[] {
-  const registered = new Set(REGISTRY.map(entry => entry.key));
+  const registered = new Set<string>(REGISTRY.map(entry => entry.key));
   for (const key of Object.keys(DEFAULTS)) {
     if (!registered.has(key)) throw new Error(`提示词未登记：${key}`);
   }

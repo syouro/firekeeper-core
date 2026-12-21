@@ -1,7 +1,8 @@
 import type { PromptEntry } from "../types.js";
+import type { BuiltinPromptKey } from "./defaults.js";
 
 // 核自己的文案登记；默认文案在 defaults.ts，由 resolver 合并。
-export const REGISTRY: Omit<PromptEntry, "default">[] = [
+export const REGISTRY: (Omit<PromptEntry, "default" | "key"> & { key: BuiltinPromptKey })[] = [
   { key: "tools.keepParam", title: "工具结果保留参数", purpose: "解释keep保留结果的用途",
     level: "yellow", placeholders: [] },
   { key: "tools.elidedResult", title: "工具正文卸载占位", purpose: "以info提示说明结果已移出上下文，不表示工具失败",

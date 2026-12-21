@@ -52,7 +52,7 @@ function checkTool({ tool, owner }: OwnedTool, prompts: Prompts, kinds: Readonly
   const properties = isRecord(tool.parameters.properties) ? tool.parameters.properties : undefined;
   if (!properties || !isRecord(properties.action)) throw new Error(`${where}：有 actions 时参数表里必须有 action`);
   const placeholders = [...new Set(prompts.placeholders(tool.descriptionKey) ?? [])];
-  if (placeholders.join(",") !== "actions") throw new Error(`${where}：描述文案 ${tool.descriptionKey} 的占位符必须正好是 actions`);
+  if (placeholders.join(",") !== "actions") throw new Error(`${where}：描述文案 ${tool.descriptionKey} 必须包含且只能使用 {{actions}} 占位符`);
   for (const [name, action] of Object.entries(tool.actions)) {
     const placeholdersOf = prompts.placeholders(action.descriptionKey);
     if (!placeholdersOf) throw new Error(`${where}：动作 ${name} 的文案未登记：${action.descriptionKey}`);

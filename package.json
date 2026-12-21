@@ -50,6 +50,10 @@
       "types": "./dist/src/adapters/sqlite.d.ts",
       "import": "./dist/src/adapters/sqlite.js"
     },
+    "./prompts/en": {
+      "types": "./dist/src/prompts/en.d.ts",
+      "import": "./dist/src/prompts/en.js"
+    },
     "./package.json": {
       "types": "./package.json",
       "import": "./package.json",

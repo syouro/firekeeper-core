@@ -41,7 +41,7 @@ SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:
 npm install better-sqlite3@12.10.0
 ```
 
-已发布的 `0.1.0` 还没有 `agent.use` 和 `defaultHeaders`。
+已发布的 `0.1.0` 还没有 `agent.use`、`defaultHeaders` 和英文提示词包。
 要试用本文全部示例，请在仓库根目录执行 `npm install` 和 `npm run build`，
 并把示例的 `.mjs` 文件放在这个目录。
 
@@ -186,7 +186,11 @@ API 密钥的脱敏不受长度限制。
 2. 除 `onCompress` 的主段外，每个 gate 都要在 `gateOrder` 里恰好出现一次。
 3. 声明了 `actions` 的工具，其描述模板只能使用 `{{actions}}` 这一个占位符，且必须包含它。
 
-内置提示词大多是中文，可以像第一个示例那样用 `promptOverrides` 覆盖。
+内置提示词默认大多是中文。要换成英文，从 `firekeeper-core/prompts/en` 导入
+`PROMPTS_EN`，在第二个参数里传入 `promptOverrides: { ...PROMPTS_EN, ...custom }`。
+使用 TypeScript 时，可以从 `firekeeper-core` 导入类型 `BuiltinPromptKey`，
+用 `satisfies Partial<Record<BuiltinPromptKey, string>>` 检查内置键的拼写，再合并机制自定义键。
+
 装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)。
 
 ## 可靠性与用量统计

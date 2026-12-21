@@ -1050,7 +1050,7 @@ export interface AgentManifest {
   mechanisms?: Mechanism<unknown>[];
   // 回合种类登记，键就是 TurnEvent.turnKind；没登记的种类不能 dispatch。
   turnKinds?: Record<string, TurnKindDeclaration>;
-  // gate 钩子（beforeTurn 与 aroundTool）的 id，先后即执行顺序，aroundTool 的由外到内；装了的 gate 必须恰好出现一次。
+  // beforeTurn、aroundTool 和 onCompress 的 before 段 gate 各列一次，aroundTool 由外到内。onCompress 的 main 段不列入。
   gateOrder?: string[];
   maxToolRounds?: number;
   // 不写 = 不压缩；写了的值是配置的默认值，外层经 agent.compress 改。

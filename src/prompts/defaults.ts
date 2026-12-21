@@ -1,4 +1,4 @@
-export const DEFAULTS: Record<string, string> = {
+export const DEFAULTS = {
   // 来源：Hearth core/prompts/defaults.ts、core/tool-resources.ts；卸载占位按切片48追加改为info提示。
   "tools.keepParam": "可选。工具返回默认只在本回合保留原文，之后较大的会被移出上下文以省空间（需要时可重新获取）；这条返回之后还要反复对照就填 true。",
   "tools.elidedResult": "[info] 工具结果已移出上下文，原文不再显示",
@@ -48,4 +48,6 @@ export const DEFAULTS: Record<string, string> = {
   // fork 时这一批里没有结果的调用补占位：分支里不能有悬空调用，她发出的内容也不改。
   "fork.here": "这段对话是从这次调用分出来的。上面是分出时带过来的内容，从这里往下是新的。",
   "fork.notRun": "这次调用排在分出点之后，在这段对话里没有执行；需要的话可以重新调用。",
-};
+} satisfies Record<string, string>;
+
+export type BuiltinPromptKey = keyof typeof DEFAULTS;

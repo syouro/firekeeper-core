@@ -42,7 +42,7 @@ function checkTurnKinds(hook: { turnKinds: unknown }, where: string, registered:
 
 type AnyGate = { at: "beforeTurn"; owned: Owned<GateHook> } | { at: "aroundTool"; owned: Owned<ToolGateHook> } | { at: "onCompress"; owned: Owned<CompressBeforeHook> };
 
-// beforeTurn 与 aroundTool 的 gate 共用一张 gateOrder，各取属于自己时刻的那些，保持相对顺序。
+// beforeTurn、aroundTool 与压缩前段共用 gateOrder，各阶段保持相对顺序。
 export function collectHooks(declared: { hook: HookDeclaration; owner: string }[], gateOrder: string[] = [], registered: ReadonlySet<string> = new Set()): HookSet {
   const seen = new Set<string>();
   const gates = new Map<string, AnyGate>();
@@ -85,7 +85,7 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
   const listed = new Set<string>();
   for (const id of gateOrder) {
     if (listed.has(id)) throw new Error(`gateOrder 里重复：${id}`);
-    if (id === compressMain?.hook.id) throw new Error(`gateOrder 里不能列 onCompress 的主段：${id}`);
+    if (id === compressMain?.hook.id) throw new Error(`gateOrder 里不能列 onCompress 的主段（stage: "main"）：${id}`);
     listed.add(id);
     const gate = gates.get(id);
     if (!gate) throw new Error(`gateOrder 里的 ${id} 没有装配为 gate 钩子`);
