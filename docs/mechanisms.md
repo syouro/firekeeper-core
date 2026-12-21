@@ -150,6 +150,9 @@ a model request or a `beforeTurn` gate. They have no interactive confirmer.
 | `"timeout"`, `"undelivered"`, `"interrupted"` | Skip the call without treating it as a user denial. |
 
 Resolve the in-memory `ToolConfirmer` Promise with an explicit decision.
+If the confirmer throws or rejects, the tool stays blocked. The model sees
+the `tools.confirmUndelivered` message. The host receives the original error
+through `onHookError` with `at: "confirmer"` and the tool name in `hook`.
 Listen to `request.signal` and resolve with `"interrupted"` on abort.
 A cancelled turn can settle as `failed` with reason `cancelled`. A hard stop
 cannot resolve a pending Promise. If you keep an approval inbox, mark stale

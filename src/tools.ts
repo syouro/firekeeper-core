@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SpokeWrite } from "./spoke-commit.js";
 import { TurnError } from "./failure.js";
 import { stripKeepParam } from "./tool-offload.js";
-import { runToolObservers, type Owned, type ToolGateHook, type ToolObserveHook } from "./hooks.js";
+import { report, runToolObservers, type Owned, type ToolGateHook, type ToolObserveHook } from "./hooks.js";
 import type { AgentStore, Clock, HookErrorInfo, PromptResolver, ToolCall, ToolConfirmation, ToolContext, ToolDefinition, ToolGrant, ToolResult, ToolSpec, TurnEvent, TurnEventView, TurnKindDeclaration } from "./types.js";
 import type { ConfirmRequest, ToolAuxiliaryBlockReason, ToolAuxiliaryRequest, ToolAuxiliaryResult } from "./types.js";
 import type { AgentPlugs, ExternalToolRequest, TurnMaxRoundsInput } from "./types.js";
@@ -326,7 +326,11 @@ async function confirmAndExecute(
         let decision: unknown;
         try {
           decision = await confirmer(confirmRequest(p, call, args, confirmation));
-        } catch (error) { decision = errorText(error); }
+        } catch (error) {
+          // 异常文本可能包含宿主信息，甚至恰好是 "once" 或 "always"。
+          report(p.onHookError, { at: "confirmer", hook: tool.name, error });
+          decision = "undelivered";
+        }
         p.event.signal?.throwIfAborted();
         // 确认器是外层实现：不认识的值一律按没执行（fail-closed）。
         if (typeof decision !== "string" || !DECISIONS.has(decision)) {

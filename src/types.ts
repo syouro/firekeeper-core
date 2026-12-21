@@ -1169,10 +1169,11 @@ export interface HookErrorInfo {
   hook: string;
   // slot 时 hook 是槽 id；onCompress 里不是钩子的错时是 "compress"。
   // delivery 时 hook 是 "onDelivered"。
+  // confirmer 时 hook 是工具名。
   // timer 时 hook 是处理函数 id。
   // 机制收尾时 hook 是机制 id。
   at: "afterTurn" | "onSessionLoad" | "aroundTool" | "slot" | "onCompress" | "delivery" | "timer" | "scheduler"
-    | "inputContext" | "onClose" | "beforeConversationRemove" | "afterConversationRemove";
+    | "confirmer" | "inputContext" | "onClose" | "beforeConversationRemove" | "afterConversationRemove";
   error: unknown;
   // 定时器错误带出运行身份与阶段，调用方不必解析文字或再次读库。
   timer?: TimerErrorContext;
