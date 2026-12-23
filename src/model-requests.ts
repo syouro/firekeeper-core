@@ -33,9 +33,9 @@ function observerDetails({ kind, status, code, retryAfterMs, diagnostic }: Model
 
 function policyOf(value: ModelRetryPolicy | undefined): Required<ModelRetryPolicy> | undefined {
   if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("modelRetry 必须是对象");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("modelRetry must be an object");
   for (const key of Object.keys(value)) {
-    if (!["primaryAttempts", "fallbackAttempts", "retryDelayMs", "maxWaitMs"].includes(key)) throw new TypeError(`未知 modelRetry 字段：${key}`);
+    if (!["primaryAttempts", "fallbackAttempts", "retryDelayMs", "maxWaitMs"].includes(key)) throw new TypeError(`Unknown modelRetry field: ${key}`);
   }
   const result = {
     primaryAttempts: value.primaryAttempts === undefined ? 2 : value.primaryAttempts,
@@ -43,11 +43,11 @@ function policyOf(value: ModelRetryPolicy | undefined): Required<ModelRetryPolic
     retryDelayMs: value.retryDelayMs === undefined ? 1000 : value.retryDelayMs,
     maxWaitMs: value.maxWaitMs === undefined ? 10000 : value.maxWaitMs,
   } as Required<ModelRetryPolicy>;
-  if (![1, 2].includes(result.primaryAttempts) || ![0, 1].includes(result.fallbackAttempts)) throw new RangeError("modelRetry 尝试次数不合法");
+  if (![1, 2].includes(result.primaryAttempts) || ![0, 1].includes(result.fallbackAttempts)) throw new RangeError("Invalid modelRetry attempt count");
   for (const key of ["retryDelayMs", "maxWaitMs"] as const) {
-    if (!Number.isSafeInteger(result[key]) || result[key] < 1) throw new RangeError(`modelRetry.${key} 必须是正的安全整数`);
+    if (!Number.isSafeInteger(result[key]) || result[key] < 1) throw new RangeError(`modelRetry.${key} must be a positive safe integer`);
   }
-  if (result.retryDelayMs > result.maxWaitMs) throw new RangeError("retryDelayMs 不能超过 maxWaitMs");
+  if (result.retryDelayMs > result.maxWaitMs) throw new RangeError("retryDelayMs cannot exceed maxWaitMs");
   return result;
 }
 
@@ -105,7 +105,7 @@ export class ModelRequests {
     this.selectFallback = plugs.selectFallbackModel;
     this.policy = policyOf(policy);
     if (this.policy?.fallbackAttempts && !plugs.fallbackModel && !this.selectFallback) {
-      throw new TypeError("启用回退需要 fallbackModel 或 selectFallbackModel");
+      throw new TypeError("Fallback requires fallbackModel or selectFallbackModel");
     }
     this.primary = plugs.model;
     this.fallback = plugs.fallbackModel;

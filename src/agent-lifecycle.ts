@@ -25,7 +25,7 @@ export class AgentLifecycle {
   private closing?: Promise<void>;
 
   assertOpen(): void {
-    if (this.closing) throw new Error("agent 已关闭");
+    if (this.closing) throw new Error("Agent is closed");
   }
 
   private reserve(): () => void {
@@ -67,7 +67,7 @@ export class AgentLifecycle {
     const pending = [...this.pending];
     try { pending.push(stopTimers()); }
     catch (error) { pending.push(Promise.reject(error)); }
-    for (const controller of this.controllers) controller.abort(new Error("agent 已关闭"));
+    for (const controller of this.controllers) controller.abort(new Error("Agent is closed"));
     // 单项失败不能让外层抢先释放其他工作仍在使用的存储。
     void Promise.allSettled(pending).then(results => {
       const failure = results.find(result => result.status === "rejected");

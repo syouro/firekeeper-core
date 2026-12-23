@@ -7,7 +7,7 @@ export class TurnStreamError extends Error {
     readonly maxBufferedChunks: number,
     readonly maxBufferedBytes: number,
   ) {
-    super(code === "buffer-overflow" ? "回合流缓冲超限，输出不完整" : "回合流分片无法计量，输出不完整");
+    super(code === "buffer-overflow" ? "Turn stream buffer limit exceeded. Output is incomplete" : "Cannot measure turn stream chunk size. Output is incomplete");
     this.name = "TurnStreamError";
   }
 }
@@ -17,8 +17,8 @@ const object = (value: unknown): value is Record<string, unknown> =>
 
 function limit(value: unknown, fallback: number, name: string): number {
   if (value === undefined) return fallback;
-  if (typeof value !== "number") throw new TypeError(`${name} 必须是数字`);
-  if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${name} 必须是正的安全整数`);
+  if (typeof value !== "number") throw new TypeError(`${name} must be a number`);
+  if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError(`${name} must be a positive safe integer`);
   return value;
 }
 
@@ -39,9 +39,9 @@ export class TurnStream implements AsyncIterable<TurnChunk> {
   private readonly includeAcceptedInput: boolean;
 
   constructor(options?: DispatchOptions) {
-    if (options !== undefined && !object(options)) throw new TypeError("dispatch options 必须是对象");
+    if (options !== undefined && !object(options)) throw new TypeError("Dispatch options must be an object");
     const config = options?.stream;
-    if (config !== undefined && config !== false && !object(config)) throw new TypeError("stream 必须是 false 或配置对象");
+    if (config !== undefined && config !== false && !object(config)) throw new TypeError("stream must be false or a configuration object");
     this.maxBufferedChunks = limit(config === false ? undefined : config?.maxBufferedChunks, 32_768, "maxBufferedChunks");
     this.maxBufferedBytes = limit(config === false ? undefined : config?.maxBufferedBytes, 1_048_576, "maxBufferedBytes");
     this.closed = config === false;
@@ -88,7 +88,7 @@ export class TurnStream implements AsyncIterable<TurnChunk> {
   private async next(): Promise<IteratorResult<TurnChunk>> {
     if (this.closed) return { done: true, value: undefined };
     if (this.error) throw this.error;
-    if (this.waiting) throw new TypeError("回合流不能同时等待多个 next");
+    if (this.waiting) throw new TypeError("Only one next call can be pending on a turn stream");
     const entry = this.pending.shift();
     if (entry) {
       this.bufferedBytes -= entry.bytes;
@@ -109,7 +109,7 @@ export class TurnStream implements AsyncIterable<TurnChunk> {
   }
 
   [Symbol.asyncIterator](): AsyncIterableIterator<TurnChunk> {
-    if (this.claimed) throw new TypeError("回合流只允许一个消费者");
+    if (this.claimed) throw new TypeError("A turn stream allows only one consumer");
     this.claimed = true;
     // async generator 的 return 会排在挂起的 next 后，无法及时释放没有新输出的流。
     return {

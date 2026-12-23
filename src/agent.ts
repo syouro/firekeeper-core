@@ -74,7 +74,7 @@ function readGate(result: unknown): GateVerdict | "invalid" {
 function userInput(input: TurnEvent["input"], budget: ImageBudget): MessageContent {
   const attachments: unknown = (input as { attachments?: unknown }).attachments;
   if (attachments === undefined || (Array.isArray(attachments) && !attachments.length)) return input.text;
-  const parts = checkUserParts(attachments, "附件", budget);
+  const parts = checkUserParts(attachments, "Attachments", budget);
   return typeof input.text === "string" && input.text ? [...parts, { type: "text", text: input.text }] : parts;
 }
 
@@ -96,7 +96,7 @@ function copySilenceNext(
   } catch {
     // JSON 往返失败与外层形状不合法使用同一条机制错误。
   }
-  throw new TurnError("mechanism", `工具 ${by.id} 的 end.next 必须是普通 JSON 对象`, by);
+  throw new TurnError("mechanism", `Tool ${by.id} must return a plain JSON object for end.next`, by);
 }
 
 /** Assemble mechanisms and start the scheduler. Close the agent before closing its store. */
@@ -115,7 +115,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     catch { /* 诊断出口故障不影响接纳、模型调用和收尾。 */ }
   }
   const maxToolRounds = manifest.maxToolRounds ?? 10;
-  if (!Number.isInteger(maxToolRounds) || maxToolRounds < 1) throw new Error("maxToolRounds 必须是正整数");
+  if (!Number.isInteger(maxToolRounds) || maxToolRounds < 1) throw new Error("maxToolRounds must be a positive integer");
   const mechanisms = manifest.mechanisms ?? [];
   // 声明校验全部在写库之前：有错时库保持不动。
   checkManifest(mechanisms);
@@ -132,7 +132,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     } catch { /* 读取运行覆盖失败时，继续使用已校验的装配原值。 */ }
     return offload;
   }
-  if (typeof (plugs.clock as { setTimer?: unknown }).setTimer !== "function") throw new Error("时钟插头缺少 setTimer：自己实现的 Clock 要补上");
+  if (typeof (plugs.clock as { setTimer?: unknown }).setTimer !== "function") throw new Error("Clock is missing setTimer. Implement it on your custom Clock");
   const timezone = checkTimezone(manifest.timezone);
   const time = createTimeView(plugs.clock, timezone);
   checkStorage(mechanisms, plugs.store);
@@ -160,7 +160,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   const prompts = createPromptResolver(assembly.prompts, plugs.promptOverrides, plugs.readPromptOverride);
   access.bind(prompts);
   for (const { tool, owner } of assembly.tools) {
-    if (!prompts.has(tool.descriptionKey)) throw new Error(`工具 ${tool.name}（机制 ${owner}）的描述未登记：${tool.descriptionKey}`);
+    if (!prompts.has(tool.descriptionKey)) throw new Error(`Tool ${tool.name} (mechanism ${owner}) has an unregistered description: ${tool.descriptionKey}`);
   }
   // 摘要只有表里一份；它是快照，压缩成功后才重取。
   slots.registerKernel({
@@ -244,16 +244,16 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       try { return write(); }
       catch (error) { state.commitFailed = true; throw error; }
     };
-    if (typeof event.turnKind !== "string" || !event.turnKind.trim()) throw new TurnError("invalid", "turnKind 不能为空");
+    if (typeof event.turnKind !== "string" || !event.turnKind.trim()) throw new TurnError("invalid", "turnKind must not be empty");
     const declared = plans.get(event.turnKind);
-    if (!declared) throw new TurnError("invalid", `回合种类未登记：${event.turnKind}`);
+    if (!declared) throw new TurnError("invalid", `Unregistered turn kind: ${event.turnKind}`);
     let reply: ReturnType<typeof checkReply>;
     try { reply = checkReply(event.reply); }
     catch (error) { throw new TurnError("invalid", errorText(error)); }
     if (reply.to === "record") {
       const info = timeline.kindInfo(reply.kind);
-      if (!info) throw new TurnError("invalid", `record 的消息种类未登记：${reply.kind}`);
-      if (info.role !== "assistant") throw new TurnError("invalid", `record 的消息种类 ${reply.kind} 的 role 必须是 assistant`);
+      if (!info) throw new TurnError("invalid", `Unregistered record message kind: ${reply.kind}`);
+      if (info.role !== "assistant") throw new TurnError("invalid", `Record message kind ${reply.kind} must have the assistant role`);
     }
     // 附件在调模型、建会话之前校验：调用方写错不留任何痕迹。
     const budget = newBudget();
@@ -262,10 +262,10 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     catch (error) { throw new TurnError("invalid", errorText(error)); }
     const accepts = event.by === "user" && reply.to === "inline";
     if ((event.speaker || options?.acceptSpeaker) && (!accepts || (event.speaker && options?.acceptSpeaker))) {
-      throw new TurnError("invalid", "说话人只允许有一个来源，且须用于用户的 inline 输入");
+      throw new TurnError("invalid", "Specify only one speaker source and only for user input with an inline reply");
     }
     const digest = accepts || retryOf !== undefined ? inputDigest(event.input) : undefined;
-    if (accepts && plugs.store.acceptedInput(event.conversation, event.id)) throw new TurnError("invalid", "event.id 已被当前会话接纳");
+    if (accepts && plugs.store.acceptedInput(event.conversation, event.id)) throw new TurnError("invalid", "This conversation has already accepted event.id");
     const retry = retryOf === undefined ? undefined
       : retryInput(plugs.store, event, retryOf, digest as string, timeline);
     // deliver / record：输入是发起方渲染的注记、工具轮之后接不上用户的下一句，只落最后那条回复。
@@ -315,19 +315,19 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       event.signal?.throwIfAborted();
       let raw: unknown;
       try { raw = await hook.run({ event: view, signal: event.signal }); }
-      catch (error) { throw new TurnError("mechanism", `gate 钩子 ${hook.id} 出错：${errorText(error)}`, by); }
+      catch (error) { throw new TurnError("mechanism", `Gate ${hook.id} failed: ${errorText(error)}`, by); }
       event.signal?.throwIfAborted();
       const verdict = readGate(raw);
-      if (verdict === "invalid") throw new TurnError("mechanism", `gate 钩子 ${hook.id} 的返回值不合法`, by);
+      if (verdict === "invalid") throw new TurnError("mechanism", `Gate ${hook.id} returned an invalid result`, by);
       if ("pass" in verdict) continue;
       if (verdict.block === "dropped") return { kind: "gated", by: hook.id, action: "dropped" };
       const info = timeline.kindInfo(verdict.kind);
-      if (!info) throw new TurnError("mechanism", `gate 钩子 ${hook.id} 堆积用的消息种类未登记：${verdict.kind}`, by);
-      if (info.owner !== owner) throw new TurnError("mechanism", `gate 钩子 ${hook.id} 堆积用的消息种类 ${verdict.kind} 不归机制 ${owner}`, by);
-      if (info.role !== "user") throw new TurnError("mechanism", `gate 钩子 ${hook.id} 堆积用的消息种类 ${verdict.kind} 的 role 必须是 user`, by);
+      if (!info) throw new TurnError("mechanism", `Gate ${hook.id} queued an unregistered message kind: ${verdict.kind}`, by);
+      if (info.owner !== owner) throw new TurnError("mechanism", `Gate ${hook.id} queued message kind ${verdict.kind} outside mechanism ${owner}`, by);
+      if (info.role !== "user") throw new TurnError("mechanism", `Gate ${hook.id} requires queued message kind ${verdict.kind} to have the user role`, by);
       if (event.reply.to === "inline" && !retry) {
         if (typeof input.content !== "string" && !info.acceptsParts) {
-          throw new TurnError("invalid", `带附件的回合不能堆积进不支持内容块的种类：${verdict.kind}`);
+          throw new TurnError("invalid", `Cannot queue attachments under a kind that does not support content blocks: ${verdict.kind}`);
         }
         const content = input.content;
         commit(() => timeline.handle(owner).append(event.conversation, { kind: verdict.kind, content, origin }));
@@ -414,7 +414,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         if (speaker && (typeof speaker.id !== "string" || !speaker.id.trim()
           || (speaker.name !== undefined && typeof speaker.name !== "string")
           || (speaker.previousName !== undefined && typeof speaker.previousName !== "string"))) {
-          throw new TurnError("invalid", "说话人字段无效");
+          throw new TurnError("invalid", "Invalid speaker fields");
         }
         const inputOrigin = speaker ? { ...origin, speaker: { ...speaker } } : origin;
         const messageId = timeline.accept(event.conversation, input, inputOrigin, { prefix, suffix }, acceptedAt);
@@ -480,7 +480,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     const context: ToolContext = {
       agentId: id, conversation: event.conversation, turnKind: event.turnKind, clock: plugs.clock, prompts, signal: event.signal,
       fork: options => {
-        if (!current) throw new Error("fork 只能在工具执行期间调用");
+        if (!current) throw new Error("fork is available only during tool execution");
         const { calls: batch, index } = current;
         // 这一批的 assistant 行原样带过去：前面的调用已有结果，这次与后面的补占位，分支里没有悬空调用。
         const placeholders: Message[] = batch.slice(index).map((call, offset) => ({ role: "tool", toolCallId: call.id, content: prompts.get(offset === 0 ? "fork.here" : "fork.notRun") }));
@@ -536,11 +536,11 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       const validate = () => {
         if (calls.length && !available) {
           // 拒绝禁工具之后模型仍吐调用：丢掉调用，文本当回复；限轮收尾照旧报错。
-          if (!pipeline.state.denied) throw new ModelRequestError("未提供工具时模型仍返回工具调用", { kind: "response" });
+          if (!pipeline.state.denied) throw new ModelRequestError("The model returned tool calls when no tools were offered", { kind: "response" });
           calls.length = 0;
         }
         if (!calls.length && !content.trim() && !allowEmptyReply) {
-          throw new ModelRequestError("模型返回空回复", { kind: "response" });
+          throw new ModelRequestError("The model returned an empty reply", { kind: "response" });
         }
       };
       // 成功的总是最后一次尝试：它的投影覆盖之前失败尝试的记录。
@@ -633,7 +633,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         if (entry && result.end !== undefined) { ended = { end: result.end, tool: call.name, owner: entry.owner }; break; }
         // 工具图不合法只标未送达：工具已经执行，副作用不能因此作废。
         const toolContent = checkToolContent(result.content, budget);
-        if (toolContent === undefined) throw new TurnError("mechanism", `工具 ${call.name} 交回的 content 不合法`, entry ? { id: call.name, mechanism: entry.owner } : undefined);
+        if (toolContent === undefined) throw new TurnError("mechanism", `Tool ${call.name} returned invalid content`, entry ? { id: call.name, mechanism: entry.owner } : undefined);
         const receipt: Message = { role: "tool", toolCallId: call.id, content: toolContent,
           ...(result.keep === true ? { elided: false } : {}) };
         messages.push(receipt);
@@ -642,7 +642,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           const { images, keep } = ran.preview;
           if (!Array.isArray(images)) {
             const by = entry && { id: call.name, mechanism: entry.owner };
-            throw new TurnError("mechanism", `工具 ${call.name} 的 currentTurnImages 必须是数组`, by);
+            throw new TurnError("mechanism", `Tool ${call.name} must return an array for currentTurnImages`, by);
           }
           previews.add(receipt, images, keep);
         }
@@ -655,16 +655,16 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       if (ended) {
         const { end, tool, owner } = ended;
         const by = { id: tool, mechanism: owner };
-        if (typeof end !== "object" || end === null || end.kind !== "silent") throw new TurnError("mechanism", `工具 ${tool} 的 end 不合法`, by);
+        if (typeof end !== "object" || end === null || end.kind !== "silent") throw new TurnError("mechanism", `Tool ${tool} returned an invalid end value`, by);
         const next = copySilenceNext(end.next, by);
         const record = end.record;
         if (record !== undefined) {
           const info = typeof record === "object" && record !== null ? timeline.kindInfo(record.kind) : undefined;
-          if (!info) throw new TurnError("mechanism", `工具 ${tool} 的留痕种类未登记：${String(record?.kind)}`, by);
-          if (info.owner !== owner) throw new TurnError("mechanism", `工具 ${tool} 的留痕种类 ${record.kind} 不归机制 ${owner}`, by);
+          if (!info) throw new TurnError("mechanism", `Tool ${tool} requested an unregistered record kind: ${String(record?.kind)}`, by);
+          if (info.owner !== owner) throw new TurnError("mechanism", `Tool ${tool} requested record kind ${record.kind} outside mechanism ${owner}`, by);
           if (record.includeReasoning !== undefined
             && (record.includeReasoning !== true || info.role !== "assistant")) {
-            throw new TurnError("mechanism", `工具 ${tool} 的includeReasoning只允许assistant留痕且须为true`, by);
+            throw new TurnError("mechanism", `Tool ${tool} can set includeReasoning only to true and only on assistant records`, by);
           }
         }
         const recordWrite = record && {
@@ -695,18 +695,18 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         };
       }
     }
-    throw new Error("工具循环未收尾");
+    throw new Error("The tool loop ended without a final response");
   }
 
   function externalPlan(turnKind: string, grants?: ExternalToolRequest["grants"]) {
     const plan = plans.get(turnKind);
-    if (!plan) throw new Error(`回合种类未登记：${turnKind}`);
+    if (!plan) throw new Error(`Unregistered turn kind: ${turnKind}`);
     return narrowToolPlan(livePlan(plan, switches.live().mechanism), prompts, grants);
   }
 
   async function runExternalTool(request: ExternalToolRequest): Promise<ToolResult> {
     const { conversation, turnKind, source, guard } = request;
-    if (!Array.isArray(request.grants)) throw new Error("回合外执行必须指定工具授权");
+    if (!Array.isArray(request.grants)) throw new Error("External tool execution requires explicit grants");
     const grants = structuredClone(request.grants);
     const call = { id: randomUUID(), name: request.call.name, args: structuredClone(request.call.args) };
     const managed = lifecycle.turn(request.signal);
@@ -714,7 +714,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     try {
       return await enqueue(conversation, async () => {
         signal.throwIfAborted();
-        if (!plugs.store.hasConversation(conversation)) throw new Error(`会话不存在：${conversation}`);
+        if (!plugs.store.hasConversation(conversation)) throw new Error(`Conversation not found: ${conversation}`);
         const plan = externalPlan(turnKind, grants);
         const entry = plan.tools.get(call.name);
         const action = typeof call.args === "object" && call.args !== null && "action" in call.args
@@ -730,7 +730,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         };
         const context: ToolContext = {
           agentId: id, conversation, turnKind, clock: plugs.clock, prompts, signal,
-          fork() { throw new Error("回合外调用不支持 fork"); },
+          fork() { throw new Error("External tool calls do not support fork"); },
         };
         const finish = plugs.beginOperation?.({ kind: "turn", turnKind });
         try {
@@ -743,7 +743,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           });
           signal.throwIfAborted();
           const content = checkToolContent(result.content, newBudget());
-          if (content === undefined) throw new Error("工具回执内容不合法");
+          if (content === undefined) throw new Error("Invalid tool receipt content");
           return { content, ...(result.isError ? { isError: true } : {}) };
         } finally {
           finish?.();
@@ -765,7 +765,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     id,
     use(mech) {
       // 有 onClose 时，机制先开始清理，随后才关闭生命周期。
-      if (closing) throw new Error("agent 已关闭");
+      if (closing) throw new Error("Agent is closed");
       lifecycle.assertOpen();
       return assembly.use(mech);
     },
@@ -789,7 +789,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           const hadConversation = plugs.store.hasConversation(conversation);
           const value = plugs.store.sql.transaction(() => {
             const result = change(historyEditor(forkDeps, conversation, () => { changed = true; }));
-            if (result instanceof Promise) throw new Error("历史事务需要同步完成");
+            if (result instanceof Promise) throw new Error("History transactions must complete synchronously");
             if (changed) plugs.store.saveConversationUsage(conversation, undefined);
             return result;
           });
@@ -837,7 +837,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       summary: summaryReader.get,
       executions(conversation, options = {}) {
         const { limit = 50, before } = options;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 || (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw new Error("执行记录分页参数不合法");
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 || (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw new Error("Invalid execution log pagination options");
         return structuredClone(plugs.store.listAuxiliaryExecutions(conversation, { limit, ...(before !== undefined ? { before } : {}) }));
       },
       async now(conversation, options = {}) {
@@ -845,7 +845,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         try {
           return await enqueue(conversation, async () => {
             managed.signal.throwIfAborted();
-            if (!plugs.store.hasConversation(conversation)) throw new Error(`会话不存在：${conversation}`);
+            if (!plugs.store.hasConversation(conversation)) throw new Error(`Conversation not found: ${conversation}`);
             if (!compressor) return { ok: false, reason: "not-configured" as const };
             const live = switches.live();
             const hooks = liveHooks(allHooks, live.mechanism);
@@ -868,12 +868,12 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       settings: () => settings?.current(),
       configure(patch) {
         lifecycle.assertOpen();
-        if (!settings) throw new Error("没有装配压缩");
+        if (!settings) throw new Error("Compression is not configured");
         return settings.configure(patch);
       },
       reset(field) {
         lifecycle.assertOpen();
-        if (!settings) throw new Error("没有装配压缩");
+        if (!settings) throw new Error("Compression is not configured");
         return settings.reset(field);
       },
     },
@@ -944,9 +944,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       }),
       async probeVision(options = {}) {
         const target = options.target ?? "primary";
-        if (target !== "primary" && target !== "fallback") throw new Error("target 必须是 primary 或 fallback");
+        if (target !== "primary" && target !== "fallback") throw new Error("target must be primary or fallback");
         const port = target === "primary" ? plugs.model : plugs.fallbackModel;
-        if (!port) throw new Error("没有配置 fallbackModel");
+        if (!port) throw new Error("No fallbackModel configured");
         return { target, ...await probePortVision(port, options) };
       },
       probePortVision,
@@ -1015,7 +1015,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
                   plugs.store.updateAcceptedInput(event.conversation, accepted.id, { ...accepted, state: "failed", failureReason });
                 });
               } catch (finishError) {
-                result = failureOf(new Error(`输入收尾写入失败：${errorText(finishError)}；原错误：${errorText(error)}`));
+                result = failureOf(new Error(`Failed to finalize input: ${errorText(finishError)}. Original error: ${errorText(error)}`));
               }
             }
           }

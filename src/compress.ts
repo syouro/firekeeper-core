@@ -19,15 +19,15 @@ const positiveInteger = (value: unknown): value is number => typeof value === "n
 // 写库之前调：清单里的值是默认值。
 export function checkCompress(config: CompressConfig | undefined): CompressSettings | undefined {
   if (config === undefined) return undefined;
-  if (!isRecord(config)) throw new Error("compress 必须是对象");
+  if (!isRecord(config)) throw new Error("compress must be an object");
   const defaults: CompressSettings = {
     thresholdTokens: config.thresholdTokens,
     keepRecentTurns: config.keepRecentTurns ?? 6,
     maxSummaryChars: config.maxSummaryChars ?? 4000,
     automatic: config.automatic ?? true,
   };
-  if (typeof defaults.automatic !== "boolean") throw new Error("compress.automatic 必须是boolean");
-  for (const field of FIELDS) if (!positiveInteger(defaults[field])) throw new Error(`compress.${field} 必须是正整数`);
+  if (typeof defaults.automatic !== "boolean") throw new Error("compress.automatic must be a boolean");
+  for (const field of FIELDS) if (!positiveInteger(defaults[field])) throw new Error(`compress.${field} must be a positive integer`);
   return defaults;
 }
 
@@ -40,17 +40,17 @@ export class CompressSettingsStore {
   }
 
   configure(patch: unknown): CompressSettings {
-    if (!isRecord(patch)) throw new Error("压缩配置必须是对象");
-    for (const key of Object.keys(patch)) if (key !== "automatic" && !(FIELDS as readonly string[]).includes(key)) throw new Error(`不认识的压缩配置：${key}`);
+    if (!isRecord(patch)) throw new Error("Compression settings must be an object");
+    for (const key of Object.keys(patch)) if (key !== "automatic" && !(FIELDS as readonly string[]).includes(key)) throw new Error(`Unknown compression setting: ${key}`);
     const next = this.overrides();
     if (patch.automatic !== undefined) {
-      if (typeof patch.automatic !== "boolean") throw new Error("压缩配置 automatic 必须是boolean");
+      if (typeof patch.automatic !== "boolean") throw new Error("Compression setting automatic must be a boolean");
       next.automatic = patch.automatic;
     }
     for (const field of FIELDS) {
       const value = patch[field];
       if (value === undefined) continue;
-      if (!positiveInteger(value)) throw new Error(`压缩配置 ${field} 必须是正整数`);
+      if (!positiveInteger(value)) throw new Error(`Compression setting ${field} must be a positive integer`);
       next[field] = value;
     }
     this.store.writeKv("agent", KEY, JSON.stringify(next), this.clock.now());
@@ -60,7 +60,7 @@ export class CompressSettingsStore {
   reset(field?: keyof CompressSettings): CompressSettings {
     if (field === undefined) this.store.deleteKv("agent", KEY);
     else {
-      if (field !== "automatic" && !FIELDS.includes(field)) throw new Error("不认识的压缩配置");
+      if (field !== "automatic" && !FIELDS.includes(field)) throw new Error("Unknown compression setting");
       const next = this.rawOverrides();
       delete next[field];
       if (Object.keys(next).length) this.store.writeKv("agent", KEY, JSON.stringify(next), this.clock.now());
@@ -199,7 +199,7 @@ export class Compressor {
     let active = true;
     const pending = new Set<Promise<unknown>>();
     const track = <T>(fn: () => Promise<T>): Promise<T> => {
-      if (!active) return Promise.reject(new Error("压缩上下文已失效"));
+      if (!active) return Promise.reject(new Error("The compression context has expired"));
       const task = Promise.resolve().then(fn);
       pending.add(task);
       void task.then(() => pending.delete(task), () => pending.delete(task));
@@ -208,7 +208,7 @@ export class Compressor {
     return {
       complete: (request: Parameters<CompressContext["complete"]>[0]) => track(() => this.complete(request, run)),
       run: (request: Parameters<CompressContext["run"]>[0]) => track(() => run.auxiliary(request)),
-      assert: () => { if (!active) throw new Error("压缩上下文已失效"); run.signal?.throwIfAborted(); },
+      assert: () => { if (!active) throw new Error("The compression context has expired"); run.signal?.throwIfAborted(); },
       close: async () => { active = false; await Promise.allSettled([...pending]); },
     };
   }
@@ -250,7 +250,7 @@ export class Compressor {
         if (holder.commit) commits.push({ id: hook.id, run: () => holder.commit?.() });
         continue;
       }
-      return fail(hook.id, new Error(`onCompress 钩子 ${hook.id} 的返回值不合法`));
+      return fail(hook.id, new Error(`onCompress hook ${hook.id} returned an invalid result`));
     }
     signal?.throwIfAborted();
     let content: string;
@@ -262,7 +262,7 @@ export class Compressor {
       catch (error) { return fail(main.hook.id, error); }
       finally { await calls.close(); }
       if (!isRecord(raw) || typeof raw.content !== "string" || !raw.content.trim() || (raw.commit !== undefined && typeof raw.commit !== "function")) {
-        return fail(main.hook.id, new Error(`onCompress 主段 ${main.hook.id} 交回的 content 不合法`));
+        return fail(main.hook.id, new Error(`Main onCompress hook ${main.hook.id} returned invalid content`));
       }
       content = raw.content;
       const holder = raw as { commit?: () => void };
@@ -292,11 +292,11 @@ export class Compressor {
           complete: calls.complete, run: calls.run,
           ...(owner === main?.owner ? { replaceSummary: (next: { content: string; commit?: () => void }) => {
             calls.assert();
-            if (!next || typeof next.content !== "string" || !next.content.trim() || (next.commit !== undefined && typeof next.commit !== "function")) throw new Error("摘要改写不合法");
+            if (!next || typeof next.content !== "string" || !next.content.trim() || (next.commit !== undefined && typeof next.commit !== "function")) throw new Error("Invalid summary replacement");
             const replacement = { upto, content: next.content, updatedAt: clock.now() };
             store.sql.transaction(() => {
               const stored = store.loadSummary(conversation);
-              if (!stored || stored.upto !== latest.upto || stored.content !== latest.content || stored.updatedAt !== latest.updatedAt) throw new Error("摘要版本已变化，不能覆盖");
+              if (!stored || stored.upto !== latest.upto || stored.content !== latest.content || stored.updatedAt !== latest.updatedAt) throw new Error("Cannot overwrite a summary whose version has changed");
               store.saveSummary(conversation, replacement);
               next.commit?.();
             });
@@ -325,9 +325,9 @@ export class Compressor {
     messages.push({ role: "user", content: `<system_event>${instruction}</system_event>` });
     const out = (await ctx.complete({ messages })).content.trim();
     // 拒绝空结果和过短的回复，避免模型误把摘要请求当成对话而覆盖旧提要。
-    if (!out) throw new Error("摘要模型返回空结果，放弃本次压缩");
+    if (!out) throw new Error("Compression stopped because the summarizer returned an empty result");
     const floor = Math.max(Math.ceil(maxChars * 0.05), previous ? Math.ceil(previous.content.length / 3) : 0);
-    if (out.length < floor) throw new Error(`摘要疑似退化产出：${out.length} 字，下限 ${floor}，放弃本次压缩`);
+    if (out.length < floor) throw new Error(`Compression stopped because the summary has ${out.length} characters, below the minimum of ${floor}`);
     return out.length > maxChars ? `${out.slice(0, maxChars)}…` : out;
   }
 
@@ -342,7 +342,7 @@ export class Compressor {
       ...(request.system !== undefined ? { system: request.system } : {}),
       ...(run.signal ? { signal: run.signal } : {}),
     }, { eventId: run.eventId, conversation: run.conversation, purpose: "compress", hooks: run.hooks }, () => {
-      if (!content.trim()) throw new ModelRequestError("摘要模型返回空结果，放弃本次压缩", { kind: "response" });
+      if (!content.trim()) throw new ModelRequestError("Compression stopped because the summarizer returned an empty result", { kind: "response" });
     });
     for await (const chunk of stream) {
       run.signal?.throwIfAborted();

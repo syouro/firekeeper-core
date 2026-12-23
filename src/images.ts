@@ -84,22 +84,22 @@ const UNSENT_KEY: Record<UnsentReason, string> = { "no-vision": "images.noVision
 export function checkImagePolicy(value: unknown): Required<ImagePolicy> {
   if (value === undefined) return { user: "all", tool: "current-turn",
     restoreUserNoVision: false, toolImageBatch: "labeled", allowGifToolPreview: false };
-  if (!isRecord(value)) throw new Error("images 必须是对象");
+  if (!isRecord(value)) throw new Error("images must be an object");
   for (const key of Object.keys(value)) {
     if (!["user", "tool", "restoreUserNoVision", "toolImageBatch", "allowGifToolPreview"].includes(key)) {
-      throw new Error(`未知 images 字段：${key}`);
+      throw new Error(`Unknown images field: ${key}`);
     }
   }
   const pick = (key: "user" | "tool", fallback: "all" | "current-turn") => {
     const mode = value[key];
     if (mode === undefined) return fallback;
-    if (mode !== "all" && mode !== "current-turn") throw new Error(`images.${key} 必须是 all 或 current-turn`);
+    if (mode !== "all" && mode !== "current-turn") throw new Error(`images.${key} must be all or current-turn`);
     return mode;
   };
   const { restoreUserNoVision = false, toolImageBatch = "labeled", allowGifToolPreview = false } = value;
-  if (typeof restoreUserNoVision !== "boolean") throw new Error("images.restoreUserNoVision 必须是布尔值");
-  if (toolImageBatch !== "labeled" && toolImageBatch !== "images-only") throw new Error("images.toolImageBatch 不合法");
-  if (typeof allowGifToolPreview !== "boolean") throw new Error("images.allowGifToolPreview 必须是布尔值");
+  if (typeof restoreUserNoVision !== "boolean") throw new Error("images.restoreUserNoVision must be a boolean");
+  if (toolImageBatch !== "labeled" && toolImageBatch !== "images-only") throw new Error("Invalid images.toolImageBatch");
+  if (typeof allowGifToolPreview !== "boolean") throw new Error("images.allowGifToolPreview must be a boolean");
   return { user: pick("user", "all"), tool: pick("tool", "current-turn"),
     restoreUserNoVision, toolImageBatch, allowGifToolPreview };
 }
@@ -121,29 +121,29 @@ function readText(part: Record<string, unknown>): TextPart | undefined {
 // 用户附件与机制写入是调用方写错：任何一项不合法就整条拒绝；错误文字不带 data。
 /** Validate user content and throw on the first invalid block. The location label appears in errors. */
 export function checkUserParts(parts: unknown, where: string, budget: ImageBudget = newBudget()): ContentPart[] {
-  if (!Array.isArray(parts)) throw new Error(`${where}必须是数组`);
+  if (!Array.isArray(parts)) throw new Error(`${where} must be an array`);
   const result: ContentPart[] = [];
   let images = 0;
   parts.forEach((part: unknown, index) => {
-    const at = `${where}第 ${index + 1} 项`;
-    if (!isRecord(part)) throw new Error(`${at}不是内容块`);
+    const at = `${where} item ${index + 1}`;
+    if (!isRecord(part)) throw new Error(`${at} is not a content block`);
     if (part.type === "text") {
       const text = readText(part);
-      if (!text) throw new Error(`${at}的 text 与 note 必须是字符串`);
-      if (!text.text) throw new Error(`${at}的 text 不能为空`);
+      if (!text) throw new Error(`${at}: text and note must be strings`);
+      if (!text.text) throw new Error(`${at}: text must not be empty`);
       result.push(text);
       return;
     }
-    if (part.type !== "image") throw new Error(`${at}的类型不支持`);
-    if (part.unsent !== undefined || part.bytes !== undefined) throw new Error(`${at}不能带 unsent 或 bytes，它们只由核写入`);
-    if (typeof part.mediaType !== "string" || !allowedMediaTypes.has(part.mediaType)) throw new Error(`${at}的媒体类型不支持，只收 ${[...allowedMediaTypes].join(" / ")}`);
+    if (part.type !== "image") throw new Error(`${at} has an unsupported type`);
+    if (part.unsent !== undefined || part.bytes !== undefined) throw new Error(`${at} cannot specify unsent or bytes. Only the kernel can set them`);
+    if (typeof part.mediaType !== "string" || !allowedMediaTypes.has(part.mediaType)) throw new Error(`${at} has an unsupported media type. Expected ${[...allowedMediaTypes].join(" / ")}`);
     const problem = dataProblem(part.data);
-    if (problem === "invalid") throw new Error(`${at}的 data 不是合法的 base64`);
-    if (problem === "too-large") throw new Error(`${at}超过单图上限 ${MAX_IMAGE_BASE64} 个 base64 字符`);
-    if (++images > MAX_USER_IMAGES) throw new Error(`${where}最多 ${MAX_USER_IMAGES} 张图`);
+    if (problem === "invalid") throw new Error(`${at}: data is not valid base64`);
+    if (problem === "too-large") throw new Error(`${at} exceeds the per-image limit of ${MAX_IMAGE_BASE64} base64 characters`);
+    if (++images > MAX_USER_IMAGES) throw new Error(`${where}: at most ${MAX_USER_IMAGES} images are allowed`);
     const data = part.data as string;
     budget.used += data.length;
-    if (budget.used > MAX_TURN_BASE64) throw new Error(`本回合图片合计超过 ${MAX_TURN_BASE64} 个 base64 字符`);
+    if (budget.used > MAX_TURN_BASE64) throw new Error(`Images in this turn exceed ${MAX_TURN_BASE64} base64 characters`);
     result.push({ type: "image", mediaType: part.mediaType, data });
   });
   return result;

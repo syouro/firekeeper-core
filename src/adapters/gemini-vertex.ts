@@ -40,20 +40,20 @@ function record(value: unknown): value is Record<string, unknown> {
 function geminiReasoningEffort(value: unknown): GeminiReasoningEffort | undefined {
   if (value === undefined) return undefined;
   if (value !== "minimal" && value !== "low" && value !== "medium" && value !== "high" && value !== "max") {
-    throw new TypeError("geminiVertex.reasoningEffort 须为 minimal、low、medium、high 或 max");
+    throw new TypeError("geminiVertex.reasoningEffort must be minimal, low, medium, high or max");
   }
   return value;
 }
 
 function geminiSafety(value: unknown): Safety | undefined {
   if (value === undefined) return undefined;
-  if (!record(value)) throw new TypeError("geminiVertex.safety 须为类别到阈值的对象");
+  if (!record(value)) throw new TypeError("geminiVertex.safety must be an object mapping categories to thresholds");
   const settings: Safety = {};
   for (const [key, input] of Object.entries(value)) {
     const category = safetyCategories.find(item => item === key);
     const threshold = safetyThresholds.find(item => item === input);
     if (category === undefined || threshold === undefined) {
-      throw new TypeError("geminiVertex.safety 含不支持的类别或阈值");
+      throw new TypeError("geminiVertex.safety contains an unsupported category or threshold");
     }
     settings[category] = threshold;
   }
@@ -64,7 +64,7 @@ function geminiSafety(value: unknown): Safety | undefined {
 export function parseGeminiVertexOptions(config: unknown): GeminiVertexOptions {
   if (!record(config) || config.apiKeyHeader !== "x-goog-api-key"
     || Object.keys(config).some(key => !["apiKeyHeader", "reasoningEffort", "safety"].includes(key))) {
-    throw new TypeError("geminiVertex 须指定 x-goog-api-key 请求头");
+    throw new TypeError("geminiVertex must specify the x-goog-api-key header");
   }
   return {
     apiKeyHeader: "x-goog-api-key", reasoningEffort: geminiReasoningEffort(config.reasoningEffort),
@@ -79,10 +79,10 @@ export function geminiVertexIdentity(
   const endpoint = URL.parse(baseURL ?? "");
   if (!endpoint || endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search
     || endpoint.hash || !/\/endpoints\/openapi\/?$/.test(endpoint.pathname)) {
-    throw new TypeError("geminiVertex.baseURL 须为以 /endpoints/openapi 结尾的 HTTPS 地址");
+    throw new TypeError("geminiVertex.baseURL must be an HTTPS URL ending in /endpoints/openapi");
   }
   if (typeof model !== "string" || !model.startsWith("google/") || !model.slice("google/".length).trim()) {
-    throw new TypeError("Gemini Vertex 模型名须带 google/ 前缀");
+    throw new TypeError("Gemini Vertex model names must start with google/");
   }
   const normalized = endpoint.href.replace(/\/$/, "");
   const scope = createHash("sha256").update(JSON.stringify([normalized, model])).digest("hex");
@@ -95,7 +95,7 @@ export function geminiVertexSettings(
   const { reasoningEffort, safety } = parseGeminiVertexOptions(config);
   const identity = geminiVertexIdentity(baseURL, model);
   if (typeof apiKey !== "string" || !apiKey.trim() || /[\r\n]/.test(apiKey)) {
-    throw new TypeError("Gemini Vertex 缺少有效的 API key");
+    throw new TypeError("Gemini Vertex requires a valid API key");
   }
   const safetySettings = Object.entries(safety ?? {}).map(([category, threshold]) => ({ category, threshold }));
   // Vertex 接受 max 与根层 google 扩展，这两项不属于 OpenAI SDK 的声明。
@@ -118,7 +118,7 @@ interface GeminiCall {
 }
 
 function invalidResponse(): ModelRequestError {
-  return new ModelRequestError("Gemini Vertex 返回的工具调用或签名不完整", { kind: "response" });
+  return new ModelRequestError("Gemini Vertex returned an incomplete tool call or signature", { kind: "response" });
 }
 
 function mergeSignature(previous: string | undefined, delta: unknown): string | undefined {

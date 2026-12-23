@@ -41,9 +41,9 @@ it("宿主区分未装配、同名异对象和缺少导出，机制间仍按 nee
   const agent = setup(original, consumer, empty);
   expect(agent.use(original)).toBe(false);
   expect(agent.use(consumer)).toBe(false);
-  expect(() => agent.use({ ...original, id: "missing" })).toThrow(/missing.*未装配/);
-  expect(() => agent.use(other)).toThrow(/source.*对象不一致/);
-  expect(() => agent.use(empty)).toThrow(/empty.*没有 exports/);
+  expect(() => agent.use({ ...original, id: "missing" })).toThrow(/missing.*not mounted/);
+  expect(() => agent.use(other)).toThrow(/source.*does not match the mounted object/);
+  expect(() => agent.use(empty)).toThrow(/empty.*has no exports/);
 });
 
 it.each([false, true])("关闭开始后拒绝宿主读取（有 onClose=%s）", async withHook => {
@@ -52,7 +52,7 @@ it.each([false, true])("关闭开始后拒绝宿主读取（有 onClose=%s）", 
   });
   const agent = setup(mech);
   const done = agent.close();
-  expect(() => agent.use(mech)).toThrow("agent 已关闭");
+  expect(() => agent.use(mech)).toThrow("Agent is closed");
   await done;
-  expect(() => agent.use(mech)).toThrow("agent 已关闭");
+  expect(() => agent.use(mech)).toThrow("Agent is closed");
 });

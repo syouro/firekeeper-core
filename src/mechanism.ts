@@ -49,19 +49,19 @@ function message(error: unknown): string {
 export function checkManifest(mechanisms: Mechanism<unknown>[]): void {
   const position = new Map<string, number>();
   mechanisms.forEach((mechanism, index) => {
-    if (!mechanism.id.trim()) throw new Error(`清单第 ${index + 1} 个机制没有 id`);
-    if (position.has(mechanism.id)) throw new Error(`机制 id 重复：${mechanism.id}`);
+    if (!mechanism.id.trim()) throw new Error(`Manifest mechanism at position ${index + 1} has no id`);
+    if (position.has(mechanism.id)) throw new Error(`Duplicate mechanism id: ${mechanism.id}`);
     for (const field of ["title", "description"] as const) {
       const value: unknown = mechanism[field];
-      if (value !== undefined && (typeof value !== "string" || !value.trim())) throw new Error(`机制 ${mechanism.id} 的 ${field} 必须是非空字符串`);
+      if (value !== undefined && (typeof value !== "string" || !value.trim())) throw new Error(`Mechanism ${mechanism.id} field ${field} must be a nonempty string`);
     }
     position.set(mechanism.id, index);
   });
   mechanisms.forEach((mechanism, index) => {
     for (const need of mechanism.needs) {
       const at = position.get(need.id);
-      if (at === undefined) throw new Error(`机制 ${mechanism.id} 依赖的 ${need.id} 没有装配`);
-      if (at > index) throw new Error(`机制 ${mechanism.id} 依赖的 ${need.id} 排在它后面，请在清单里把 ${need.id} 挪到前面`);
+      if (at === undefined) throw new Error(`Mechanism ${mechanism.id} requires missing dependency ${need.id}`);
+      if (at > index) throw new Error(`Mechanism ${mechanism.id} precedes its dependency ${need.id}. Move ${need.id} earlier in the manifest`);
     }
   });
 }
@@ -90,13 +90,13 @@ export function mountMechanisms(
       ...base,
       ...handlesFor(mechanism),
       use<E>(target: Mechanism<E>): E {
-        if (!allowed.has(target.id)) throw new Error(`没有在 needs 里声明 ${target.id}`);
+        if (!allowed.has(target.id)) throw new Error(`Undeclared dependency in needs: ${target.id}`);
         return exported.get(target.id)?.value as E;
       },
     };
     let mounted: Mounted<unknown>;
     try { mounted = mechanism.mount(ctx); }
-    catch (error) { throw new Error(`机制 ${mechanism.id} 装配失败：${message(error)}`); }
+    catch (error) { throw new Error(`Failed to mount mechanism ${mechanism.id}: ${message(error)}`); }
     exported.set(mechanism.id, { mechanism, value: mounted.exports });
     const { onClose, beforeConversationRemove, afterConversationRemove } = mounted;
     if (onClose) lifecycle.onClose.unshift({ owner: mechanism.id, run: () => onClose.call(mounted) });
@@ -113,23 +113,23 @@ export function mountMechanisms(
     for (const declaration of mounted.modelViews ?? []) modelViews.push({ declaration, owner: mechanism.id });
     for (const declaration of mounted.inputContext ?? []) inputContext.push({ declaration, owner: mechanism.id });
     if (mounted.summaryLifecycle) {
-      if (mounted.summaryLifecycle.fork !== undefined && typeof mounted.summaryLifecycle.fork !== "function") throw new Error("summaryLifecycle.fork 必须是函数");
+      if (mounted.summaryLifecycle.fork !== undefined && typeof mounted.summaryLifecycle.fork !== "function") throw new Error("summaryLifecycle.fork must be a function");
       if (mounted.summaryLifecycle.invalidate !== undefined
         && typeof mounted.summaryLifecycle.invalidate !== "function") {
-        throw new Error("summaryLifecycle.invalidate 必须是函数");
+        throw new Error("summaryLifecycle.invalidate must be a function");
       }
       summaryLifecycles.push(mounted.summaryLifecycle);
     }
 
     for (const tool of mounted.tools ?? []) {
-      if (!validToolName(tool.name)) throw new Error(`机制 ${mechanism.id} 的工具名不合法：${String(tool.name)}（须匹配 ^[a-zA-Z0-9_-]+$）`);
+      if (!validToolName(tool.name)) throw new Error(`Mechanism ${mechanism.id} has an invalid tool name: ${String(tool.name)} (expected ^[a-zA-Z0-9_-]+$)`);
       const other = toolOwners.get(tool.name);
-      if (other) throw new Error(`工具名重复：${tool.name}（机制 ${other} 与 ${mechanism.id}）`);
+      if (other) throw new Error(`Duplicate tool name: ${tool.name} (mechanisms ${other} and ${mechanism.id})`);
       toolOwners.set(tool.name, mechanism.id);
       tools.push({ tool, owner: mechanism.id });
     }
     for (const entry of mounted.prompts ?? []) {
-      if (!entry.key.startsWith(`${mechanism.id}.`)) throw new Error(`机制 ${mechanism.id} 的文案 key 必须以 ${mechanism.id}. 开头：${entry.key}`);
+      if (!entry.key.startsWith(`${mechanism.id}.`)) throw new Error(`Mechanism ${mechanism.id} requires prompt keys prefixed with ${mechanism.id}. (received ${entry.key})`);
       prompts.push(entry);
       promptOwners.set(entry.key, mechanism.id);
     }
@@ -141,9 +141,9 @@ export function mountMechanisms(
   return {
     use<E>(mech: Mechanism<E>): E {
       const entry = exported.get(mech.id);
-      if (!entry) throw new Error(`机制 ${mech.id} 未装配`);
-      if (entry.mechanism !== mech) throw new Error(`机制 ${mech.id} 与装配时的对象不一致`);
-      if (entry.value === undefined) throw new Error(`机制 ${mech.id} 没有 exports`);
+      if (!entry) throw new Error(`Mechanism ${mech.id} is not mounted`);
+      if (entry.mechanism !== mech) throw new Error(`Mechanism ${mech.id} does not match the mounted object`);
+      if (entry.value === undefined) throw new Error(`Mechanism ${mech.id} has no exports`);
       return entry.value as E;
     },
     tools, prompts, messageKinds, hooks, slots, timerHandlers, promptOwners, summaryLifecycles,

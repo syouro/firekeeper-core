@@ -73,7 +73,7 @@ it("备份用同一个去除首尾空白的路径检查源文件和调用驱动"
   const agentId = store.getAgentId();
   const backup = vi.spyOn(Database.prototype, "backup");
   try {
-    await expect(store.backup(`  ${source} `)).rejects.toThrow(/同一文件/);
+    await expect(store.backup(`  ${source} `)).rejects.toThrow(/same file/);
     expect(backup).not.toHaveBeenCalled();
     await store.backup(`  ${dest} \t`);
     expect(backup).toHaveBeenCalledWith(dest);
@@ -88,9 +88,9 @@ it("拒绝备份到同一文件，保留驱动的目标路径错误", async () =
   const store = open(path);
   const alias = join(dir, "alias.db");
   linkSync(path, alias);
-  await expect(store.backup(path)).rejects.toThrow(/同一文件/);
-  await expect(store.backup(alias)).rejects.toThrow(/同一文件/);
-  await expect(store.backup(path + "\0copy")).rejects.toThrow(/目标文件路径/);
+  await expect(store.backup(path)).rejects.toThrow(/same file/);
+  await expect(store.backup(alias)).rejects.toThrow(/same file/);
+  await expect(store.backup(path + "\0copy")).rejects.toThrow(/destination file path/);
   await expect(store.backup(join(dir, "missing", "backup.db"))).rejects.toThrow(/directory/);
 });
 
@@ -100,8 +100,8 @@ it("关闭打断未完成的备份，稍后等待仍能拿到拒绝，关闭后�
   const pending = store.backup(dest);
   store.close();
   await new Promise<void>(resolve => setImmediate(resolve));
-  await expect(pending).rejects.toThrow(/SqliteStore 已关闭.*backup/);
-  expect(() => store.checkpoint()).toThrow(/SqliteStore 已关闭.*checkpoint/);
-  await expect(store.backup(dest)).rejects.toThrow(/SqliteStore 已关闭.*backup/);
+  await expect(pending).rejects.toThrow(/SqliteStore is closed.*backup/);
+  expect(() => store.checkpoint()).toThrow(/SqliteStore is closed.*checkpoint/);
+  await expect(store.backup(dest)).rejects.toThrow(/SqliteStore is closed.*backup/);
   expect(existsSync(dest)).toBe(false);
 });

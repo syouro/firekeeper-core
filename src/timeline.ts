@@ -31,7 +31,7 @@ function message(error: unknown): string {
 function entry(row: StoredRow): TimelineEntry {
   let payload: Message & { data?: unknown; prefix?: string; suffix?: string };
   try { payload = JSON.parse(row.payload) as Message & { data?: unknown; prefix?: string; suffix?: string }; }
-  catch (error) { throw new Error(`时间线第 ${row.id} 行内容损坏：${message(error)}`); }
+  catch (error) { throw new Error(`Corrupt timeline row ${row.id}: ${message(error)}`); }
   const { data, prefix, suffix, ...rest } = payload;
   return {
     id: row.id,
@@ -48,14 +48,14 @@ function entry(row: StoredRow): TimelineEntry {
 }
 
 function checkList(options: TimelineListOptions): void {
-  if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) throw new Error("limit 必须是正整数");
-  if (options.before !== undefined && !Number.isInteger(options.before)) throw new Error("before 必须是整数");
-  if (options.after !== undefined && !Number.isSafeInteger(options.after)) throw new Error("after 必须是安全整数");
+  if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) throw new Error("limit must be a positive integer");
+  if (options.before !== undefined && !Number.isInteger(options.before)) throw new Error("before must be an integer");
+  if (options.after !== undefined && !Number.isSafeInteger(options.after)) throw new Error("after must be a safe integer");
 }
 
 function checkOrigin(origin: MessageOrigin | undefined): void {
-  if (!origin || !ORIGINS.has(origin.by)) throw new Error("origin.by 必须是 user / self / system");
-  if (typeof origin.source !== "string" || !origin.source.trim()) throw new Error("origin.source 不能为空");
+  if (!origin || !ORIGINS.has(origin.by)) throw new Error("origin.by must be user, self or system");
+  if (typeof origin.source !== "string" || !origin.source.trim()) throw new Error("origin.source must not be empty");
 }
 
 export interface CompressRow {
@@ -117,33 +117,33 @@ export class Timeline {
   seal(declared: { kind: MessageKindDeclaration; owner: string }[], prompts: PromptResolver & { placeholders(key: string): string[] | undefined }): void {
     const kinds = new Map(this.kinds);
     for (const { kind, owner } of declared) {
-      const where = `机制 ${owner} 的消息种类 ${kind.id}`;
-      if (!kind.id.startsWith(`${owner}.`) || kind.id.length === owner.length + 1) throw new Error(`机制 ${owner} 的消息种类 id 必须以 ${owner}. 开头：${kind.id}`);
-      if (kinds.has(kind.id)) throw new Error(`消息种类重复登记：${kind.id}`);
-      if (!AUTHORS.has(kind.author)) throw new Error(`${where}：author 必须是 user / agent / system`);
-      if (!ROLES.has(kind.role)) throw new Error(`${where}：role 只能是 user 或 assistant`);
+      const where = `Mechanism ${owner} message kind ${kind.id}`;
+      if (!kind.id.startsWith(`${owner}.`) || kind.id.length === owner.length + 1) throw new Error(`Mechanism ${owner} requires message kind ids prefixed with ${owner}. (received ${kind.id})`);
+      if (kinds.has(kind.id)) throw new Error(`Duplicate message kind registration: ${kind.id}`);
+      if (!AUTHORS.has(kind.author)) throw new Error(`${where}: author must be user, agent or system`);
+      if (!ROLES.has(kind.role)) throw new Error(`${where}: role must be user or assistant`);
       const model = kind.model ?? (kind.seen === false ? { as: "exclude" } : { as: "raw" });
-      if (kind.seen === false && model.as !== "exclude") throw new Error(`${where}：seen 为 false 时给模型看只能是 exclude`);
+      if (kind.seen === false && model.as !== "exclude") throw new Error(`${where}: seen set to false requires the exclude reading`);
       if (model.as === "wrap") {
         const placeholders = prompts.placeholders(model.promptKey);
-        if (!placeholders) throw new Error(`${where}：外壳文案未登记：${model.promptKey}`);
-        if ([...new Set(placeholders)].join(",") !== "content") throw new Error(`${where}：外壳文案 ${model.promptKey} 的占位符必须正好是 content`);
+        if (!placeholders) throw new Error(`${where}: unregistered wrapper prompt: ${model.promptKey}`);
+        if ([...new Set(placeholders)].join(",") !== "content") throw new Error(`${where}: wrapper prompt ${model.promptKey} must use exactly the content placeholder`);
       }
       if (model.as === "appendToUser") {
         if (kind.author !== "system" || kind.role !== "user" || kind.seen === false) {
-          throw new Error(`${where}：appendToUser 必须是 system作者、user角色且seen为true`);
+          throw new Error(`${where}: appendToUser requires author system, role user and seen set to true`);
         }
-        if (typeof model.render !== "function") throw new Error(`${where}：appendToUser.render 必须是函数`);
+        if (typeof model.render !== "function") throw new Error(`${where}: appendToUser.render must be a function`);
       }
       kinds.set(kind.id, { owner, author: kind.author, seen: kind.seen !== false, role: kind.role, model, becomes: new Set(kind.becomes ?? []) });
     }
     for (const [id, record] of kinds) {
       for (const target of record.becomes) {
-        const where = `机制 ${record.owner} 的消息种类 ${id}`;
-        if (target === id) throw new Error(`${where}：becomes 不能是自己`);
+        const where = `Mechanism ${record.owner} message kind ${id}`;
+        if (target === id) throw new Error(`${where}: becomes cannot target the same kind`);
         const to = kinds.get(target);
-        if (!to) throw new Error(`${where}：becomes 的目标未登记：${target}`);
-        if (to.role !== record.role) throw new Error(`${where}：becomes 的目标 ${target} 的 role 不同`);
+        if (!to) throw new Error(`${where}: unregistered becomes target: ${target}`);
+        if (to.role !== record.role) throw new Error(`${where}: becomes target ${target} has a different role`);
       }
     }
     this.kinds = kinds;
@@ -166,27 +166,27 @@ export class Timeline {
       append: (conversation, write) => {
         this.ensureSealed();
         const record = this.kinds.get(write.kind);
-        if (!record) throw new Error(`消息种类未登记：${write.kind}`);
-        if (record.owner !== owner) throw new Error(`机制 ${owner} 不能写消息种类 ${write.kind}，它归 ${record.owner}`);
-        if (!this.store.hasConversation(conversation)) throw new Error(`会话不存在：${conversation}`);
+        if (!record) throw new Error(`Unregistered message kind: ${write.kind}`);
+        if (record.owner !== owner) throw new Error(`Mechanism ${owner} cannot write message kind ${write.kind} owned by ${record.owner}`);
+        if (!this.store.hasConversation(conversation)) throw new Error(`Conversation not found: ${conversation}`);
         if (typeof write.content !== "string") {
           // 未见user先保存原图，释放只转kind；exclude仍不投影，文本外壳读法不能承载图片。
           if (record.role !== "user" || !["raw", "exclude"].includes(record.model.as)) {
-            throw new Error(`消息种类 ${write.kind} 只能写字符串内容`);
+            throw new Error(`Message kind ${write.kind} accepts only string content`);
           }
-          checkUserParts(write.content, "content ");
+          checkUserParts(write.content, "content");
         }
         checkOrigin(write.origin);
         if (write.reasoningContent !== undefined
           && (record.role !== "assistant" || typeof write.reasoningContent !== "string")) {
-          throw new Error("reasoningContent必须是assistant角色的字符串");
+          throw new Error("reasoningContent must be a string on an assistant message");
         }
-        if (write.onceKey !== undefined && (typeof write.onceKey !== "string" || !write.onceKey.trim())) throw new Error("onceKey 不能为空");
+        if (write.onceKey !== undefined && (typeof write.onceKey !== "string" || !write.onceKey.trim())) throw new Error("onceKey must not be empty");
         if (write.data !== undefined) {
           let encoded: string | undefined;
           try { encoded = JSON.stringify(write.data); }
-          catch (error) { throw new Error(`消息种类 ${write.kind} 的 data 无法编码成 JSON：${message(error)}`); }
-          if (typeof encoded !== "string") throw new Error(`消息种类 ${write.kind} 的 data 无法编码成 JSON`);
+          catch (error) { throw new Error(`Cannot encode data for message kind ${write.kind} as JSON: ${message(error)}`); }
+          if (typeof encoded !== "string") throw new Error(`Cannot encode data for message kind ${write.kind} as JSON`);
         }
         const payload = JSON.stringify({
           role: record.role, content: write.content,
@@ -212,16 +212,16 @@ export class Timeline {
         this.ensureSealed();
         const unique = [...new Set(ids)];
         if (!unique.length) return;
-        if (!this.kinds.has(to)) throw new Error(`消息种类未登记：${to}`);
+        if (!this.kinds.has(to)) throw new Error(`Unregistered message kind: ${to}`);
         this.store.sql.transaction(() => {
           const rows = this.store.messagesByIds(conversation, unique);
           const found = new Set(rows.map(row => row.id));
           const missing = unique.filter(id => !found.has(id));
-          if (missing.length) throw new Error(`会话 ${conversation} 里没有这些消息：${missing.join("、")}`);
+          if (missing.length) throw new Error(`Conversation ${conversation} does not contain these messages: ${missing.join(", ")}`);
           for (const row of rows) {
             const record = this.kinds.get(row.kind);
-            if (!record || record.owner !== owner) throw new Error(`机制 ${owner} 不能转第 ${row.id} 行：种类 ${row.kind} 不归它`);
-            if (!record.becomes.has(to)) throw new Error(`消息种类 ${row.kind} 不能转成 ${to}`);
+            if (!record || record.owner !== owner) throw new Error(`Mechanism ${owner} cannot transition row ${row.id} because it does not own kind ${row.kind}`);
+            if (!record.becomes.has(to)) throw new Error(`Message kind ${row.kind} cannot transition to ${to}`);
           }
           this.store.updateKind(conversation, unique, to);
         });
@@ -291,13 +291,13 @@ export class Timeline {
   private renderAppended(group: readonly TimelineEntry[]): string {
     const kind = group[0].kind;
     const reading = this.appendReading(kind);
-    if (!reading) throw new Error(`消息种类 ${kind} 不是appendToUser`);
+    if (!reading) throw new Error(`Message kind ${kind} does not use appendToUser`);
     try {
       const rendered: unknown = reading.model.render(structuredClone(group), this.sealedPrompts());
-      if (typeof rendered !== "string") throw new Error("render 必须同步返回字符串");
+      if (typeof rendered !== "string") throw new Error("render must return a string synchronously");
       return rendered;
     } catch (error) {
-      throw new TurnError("mechanism", `机制 ${reading.owner} 的消息种类 ${kind} render失败：${message(error)}`,
+      throw new TurnError("mechanism", `Mechanism ${reading.owner} failed to render message kind ${kind}: ${message(error)}`,
         { id: kind, mechanism: reading.owner });
     }
   }
@@ -316,7 +316,7 @@ export class Timeline {
       if (reading) {
         if (anchor === undefined) {
           report(this.onError, { at: "inputContext", hook: group[0].kind,
-            error: new Error(`机制 ${reading.owner} 的消息种类 ${group[0].kind} 没有前置user，已跳过`) });
+            error: new Error(`Mechanism ${reading.owner} skipped message kind ${group[0].kind} because there is no preceding user input`) });
           continue;
         }
         let suffix: string;
@@ -411,13 +411,13 @@ export class Timeline {
 
   inputAffixes(conversation: string, id: number): { prefix?: string; suffix?: string } {
     const [row] = this.store.messagesByIds(conversation, [id]);
-    if (!row) throw new Error("已接纳输入行不存在");
+    if (!row) throw new Error("Accepted input row not found");
     const { prefix, suffix } = entry(row);
     return { prefix, suffix };
   }
 
   private byOnceKey(onceKey: string): TimelineEntry | undefined {
-    if (typeof onceKey !== "string" || !onceKey.trim()) throw new Error("onceKey 不能为空");
+    if (typeof onceKey !== "string" || !onceKey.trim()) throw new Error("onceKey must not be empty");
     const row = this.store.messageByOnceKey(onceKey);
     return row && entry(row);
   }
@@ -428,14 +428,14 @@ export class Timeline {
   }
 
   private get(conversation: string, messageId: number): TimelineEntry | undefined {
-    if (typeof conversation !== "string" || !conversation.trim()) throw new Error("conversation 不能为空");
-    if (!Number.isSafeInteger(messageId) || messageId < 1) throw new Error("messageId 必须是正安全整数");
+    if (typeof conversation !== "string" || !conversation.trim()) throw new Error("conversation must not be empty");
+    if (!Number.isSafeInteger(messageId) || messageId < 1) throw new Error("messageId must be a positive safe integer");
     const [row] = this.store.messagesByIds(conversation, [messageId]);
     return row && entry(row);
   }
 
   private ensureSealed(): void {
-    if (!this.prompts) throw new Error("装配完成之前不能写时间线");
+    if (!this.prompts) throw new Error("Cannot write to the timeline before assembly completes");
   }
 
   private sealedPrompts(): PromptResolver {

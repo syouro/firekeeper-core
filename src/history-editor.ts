@@ -8,7 +8,7 @@ function forkPrefix(
   const { store, clock, summaryLifecycles } = deps;
   const selected = new Set(ids);
   const rows = store.listMessages(from).filter(row => row.id <= through && selected.has(row.id));
-  if (!rows.some(row => row.id === through)) throw new Error("分支锚点不在所选历史");
+  if (!rows.some(row => row.id === through)) throw new Error("The fork anchor is outside the selected history");
   const target = newConversationId(store, id);
   const now = clock.now();
   const conversation = { id: target, createdAt: now, updatedAt: now, forkFrom: from, forkAt: through };
@@ -26,7 +26,7 @@ function forkPrefix(
     store.saveSummary(target, copy);
     for (const lifecycle of summaryLifecycles) {
       const result: unknown = lifecycle.fork?.({ from, to: target, source: structuredClone(summary), target: copy });
-      if (result !== undefined) throw new Error("summaryLifecycle.fork 必须同步返回void");
+      if (result !== undefined) throw new Error("summaryLifecycle.fork must return void synchronously");
     }
   }
   return { conversation: conversationInfo(conversation), sourceToTarget, rebuild };
@@ -37,12 +37,12 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
   return {
     replaceText(id, content) {
       const [row] = store.messagesByIds(conversation, [id]);
-      if (!row) throw new Error("待编辑消息不存在");
+      if (!row) throw new Error("Message to edit not found");
       const body: unknown = JSON.parse(row.payload);
       if (typeof body !== "object" || body === null || !("content" in body) || typeof body.content !== "string"
         || !("role" in body) || (body.role !== "user" && body.role !== "assistant")
         || ("toolCalls" in body && (!Array.isArray(body.toolCalls) || body.toolCalls.length > 0))) {
-        throw new Error("待编辑消息不是普通正文");
+        throw new Error("The selected message is not plain text");
       }
       const updated = { ...body, content };
       if (body.role === "assistant" && content !== body.content && "modelSignatures" in updated) {
@@ -60,7 +60,7 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
       store.deleteSummary(conversation, revisions);
       for (const lifecycle of summaryLifecycles) {
         const result: unknown = lifecycle.invalidate?.(conversation, revisions);
-        if (result !== undefined) throw new Error("summaryLifecycle.invalidate 必须同步返回void");
+        if (result !== undefined) throw new Error("summaryLifecycle.invalidate must return void synchronously");
       }
       changed();
     },

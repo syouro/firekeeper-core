@@ -66,7 +66,7 @@ describe("时区与时间视图", () => {
   it("timezone 不写是 UTC，不认识就报错", () => {
     expect(checkTimezone(undefined)).toBe("UTC");
     expect(checkTimezone("Asia/Shanghai")).toBe("Asia/Shanghai");
-    expect(() => checkTimezone("Mars/Base")).toThrow("timezone 不认识");
+    expect(() => checkTimezone("Mars/Base")).toThrow("Unknown timezone");
     expect(() => checkTimezone("")).toThrow("IANA");
   });
 
@@ -84,8 +84,8 @@ describe("时区与时间视图", () => {
     expect(view.nextCron("0 8 * * *")).toBe(eight);
     expect(view.nextCron("0 8 * * *", eight)).toBe(Date.UTC(2026, 9, 16, 0, 0));
     expect(createTimeView(new FrozenClock(Date.UTC(2026, 9, 14, 15, 30)), "UTC").nextCron("0 8 * * *")).toBe(Date.UTC(2026, 9, 15, 8, 0));
-    expect(() => view.nextCron("bad cron")).toThrow("5 段");
-    expect(() => view.nextCron("0 0 8 * * *")).toThrow("5 段");
-    expect(() => view.nextCron("99 8 * * *")).toThrow("不合法");
+    expect(() => view.nextCron("bad cron")).toThrow("5 fields");
+    expect(() => view.nextCron("0 0 8 * * *")).toThrow("5 fields");
+    expect(() => view.nextCron("99 8 * * *")).toThrow("Invalid cron expression");
   });
 });

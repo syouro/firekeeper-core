@@ -3,14 +3,14 @@ import type { Message, MessageContent, OffloadConfig, PromptResolver, ToolCall }
 export function checkOffload(value: unknown): Required<OffloadConfig> | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("offload 必须是对象");
+    throw new TypeError("offload must be an object");
   }
   for (const key of Object.keys(value)) {
-    if (key !== "autoMinChars") throw new TypeError(`未知 offload 字段：${key}`);
+    if (key !== "autoMinChars") throw new TypeError(`Unknown offload field: ${key}`);
   }
   const threshold = "autoMinChars" in value ? value.autoMinChars : undefined;
   if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold))) {
-    throw new TypeError("offload.autoMinChars 必须是有限数字");
+    throw new TypeError("offload.autoMinChars must be a finite number");
   }
   return { autoMinChars: threshold ?? 500 };
 }

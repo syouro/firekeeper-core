@@ -2,6 +2,42 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - Unreleased
+
+### Changed
+
+- `tool_result.images` now counts only validated images in tool `content`.
+  The optional `droppedImages` counts invalid or oversized images, including
+  those beyond the count or turn limits. A receipt with all images rejected
+  reports zero accepted and a positive drop count. Text-only receipts omit
+  both fields. `displayParts` preserves every original image position.
+  Neither count covers previews or whether a model supports vision.
+- `spoke` and `silent` outcomes can now include `images.unsent` for eligible
+  `currentTurnImages` previews, including invalid, oversized and unseen images.
+  Indices refer to the original preview list, starting at one. Only successful
+  model requests count toward delivery. A retained preview missed by a text
+  model remains available to a later vision model. Invalid previews and
+  previews without an injected `keep: true` argument stay out of history.
+- Kernel-generated errors are now in English. This affects thrown errors,
+  `outcome.error` and kernel-generated tool failures visible to the model.
+  Migrate text comparisons to structured fields such as `reason` and `code`
+  where available. Tool authors' own `Error.message` values still pass through
+  unchanged. Built-in prompts, prompt metadata and source IDs are unchanged.
+
+### Added
+
+- `onHookError` reports exceptions from tool `confirm` and `execute` with
+  `at: "tool"`, the tool name in `hook` and the original thrown value in
+  `error`. Update exhaustive handlers for `HookErrorInfo["at"]` and protect
+  sensitive error data. Cancelled calls and returned `isError` results do
+  not generate this notification. Host confirmation errors still use
+  `at: "confirmer"`.
+- Import `MAX_USER_IMAGES`, `MAX_IMAGE_BASE64` and an isolated
+  `IMAGE_MEDIA_TYPES` snapshot from the package root.
+- Type declarations include English JSDoc. The [mechanism guide](docs/mechanisms.md)
+  now covers image handling, validation, approvals, per-conversation routing,
+  forks, context assembly and the single-agent SQLite deployment boundary.
+
 ## [0.1.2] - 2026-12-22
 
 ### Added

@@ -9,7 +9,7 @@ export interface ModelRequestTiming {
 
 export function progressTimeoutMs(value: number | undefined, name: string): number {
   if (value === undefined) return 60_000;
-  if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) throw new RangeError(`${name} 必须是 1 至 2147483647 的整数`);
+  if (!Number.isInteger(value) || value < 1 || value > 2_147_483_647) throw new RangeError(`${name} must be an integer from 1 to 2147483647`);
   return value;
 }
 
@@ -33,19 +33,19 @@ export class ModelProgressTimeout {
     caller?.throwIfAborted();
     caller?.addEventListener("abort", this.abort, { once: true });
     if (onTiming) this.startedAt = performance.now();
-    this.arm(firstMs, "首个有效进展", "MODEL_FIRST_PROGRESS_TIMEOUT");
+    this.arm(firstMs, "initial progress", "MODEL_FIRST_PROGRESS_TIMEOUT");
   }
 
   progress(): void {
     if (this.finishing || this.stopped) return;
     if (this.startedAt !== undefined) this.firstProgressMs ??= Math.round(performance.now() - this.startedAt);
-    this.arm(this.idleMs, "后续有效进展", "MODEL_IDLE_TIMEOUT");
+    this.arm(this.idleMs, "further progress", "MODEL_IDLE_TIMEOUT");
   }
 
   finish(): void {
     if (this.finishing) return;
     this.finishing = true;
-    this.arm(this.idleMs, "响应收尾", "MODEL_IDLE_TIMEOUT");
+    this.arm(this.idleMs, "response completion", "MODEL_IDLE_TIMEOUT");
   }
 
   check(): void {
@@ -81,7 +81,7 @@ export class ModelProgressTimeout {
     const generation = ++this.generation;
     this.timer = setTimeout(() => {
       if (this.stopped || generation !== this.generation) return;
-      this.failure = new ModelRequestError(`模型等待${stage}超时（${ms} 毫秒）`, { kind: "timeout", code });
+      this.failure = new ModelRequestError(`Model timed out waiting for ${stage} after ${ms} ms`, { kind: "timeout", code });
       this.stop();
       this.controller.abort(this.failure);
     }, ms);

@@ -39,10 +39,10 @@ const KINDS_OF: Record<HookDeclaration["at"], readonly string[]> = {
 };
 
 function checkTurnKinds(hook: { turnKinds?: unknown }, where: string, registered: ReadonlySet<string>): void {
-  if (!Array.isArray(hook.turnKinds) || hook.turnKinds.length === 0) throw new Error(`${where}：turnKinds 不能为空`);
+  if (!Array.isArray(hook.turnKinds) || hook.turnKinds.length === 0) throw new Error(`${where}: turnKinds must not be empty`);
   for (const kind of hook.turnKinds) {
-    if (typeof kind !== "string" || !kind.trim()) throw new Error(`${where}：turnKinds 里有空的回合种类`);
-    if (!registered.has(kind)) throw new Error(`${where}：回合种类未登记：${kind}`);
+    if (typeof kind !== "string" || !kind.trim()) throw new Error(`${where}: turnKinds contains an empty turn kind`);
+    if (!registered.has(kind)) throw new Error(`${where}: unregistered turn kind: ${kind}`);
   }
 }
 
@@ -61,13 +61,13 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
   const compressObservers: Owned<CompressObserveHook>[] = [];
   let compressMain: Owned<CompressMainHook> | undefined;
   for (const { hook, owner } of declared) {
-    const where = `机制 ${owner} 的钩子 ${hook.id}`;
-    if (typeof hook.id !== "string" || !hook.id.startsWith(`${owner}.`) || hook.id.length === owner.length + 1) throw new Error(`机制 ${owner} 的钩子 id 必须以 ${owner}. 开头：${hook.id}`);
-    if (seen.has(hook.id)) throw new Error(`钩子 id 重复：${hook.id}`);
+    const where = `Mechanism ${owner} hook ${hook.id}`;
+    if (typeof hook.id !== "string" || !hook.id.startsWith(`${owner}.`) || hook.id.length === owner.length + 1) throw new Error(`Mechanism ${owner} requires hook ids prefixed with ${owner}. (received ${hook.id})`);
+    if (seen.has(hook.id)) throw new Error(`Duplicate hook id: ${hook.id}`);
     seen.add(hook.id);
     const allowed = Object.hasOwn(KINDS_OF, hook.at) ? KINDS_OF[hook.at] : undefined;
-    if (!allowed) throw new Error(`${where}：at 必须是 ${Object.keys(KINDS_OF).join(" / ")}`);
-    if (!allowed.includes(hook.kind)) throw new Error(`${where}：${hook.at} 只能是 ${allowed.join(" / ")}`);
+    if (!allowed) throw new Error(`${where}: at must be ${Object.keys(KINDS_OF).join(" / ")}`);
+    if (!allowed.includes(hook.kind)) throw new Error(`${where}: ${hook.at} must be ${allowed.join(" / ")}`);
     if (hook.at === "beforeTurn") { checkTurnKinds(hook, where, registered); gates.set(hook.id, { at: "beforeTurn", owned: { hook, owner } }); }
     else if (hook.at === "aroundTool") {
       checkTurnKinds(hook, where, registered);
@@ -82,18 +82,18 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
       else onModelError.push({ hook, owner });
     }
     else if (hook.at === "onDelivered") {
-      if ("turnKinds" in hook) throw new Error(`${where}：onDelivered 不声明 turnKinds`);
+      if ("turnKinds" in hook) throw new Error(`${where}: onDelivered cannot declare turnKinds`);
       onDelivered.push({ hook, owner });
     }
     else if (hook.kind === "gate") {
       const stage: unknown = hook.stage;
       if (stage === "before") gates.set(hook.id, { at: "onCompress", owned: { hook: hook as CompressBeforeHook, owner } });
       else if (stage === "main") {
-        if (compressMain) throw new Error(`onCompress 的主段只能有一个：${compressMain.hook.id} 与 ${hook.id}`);
+        if (compressMain) throw new Error(`Only one main onCompress hook is allowed: ${compressMain.hook.id} and ${hook.id}`);
         compressMain = { hook: hook as CompressMainHook, owner };
-      } else throw new Error(`${where}：onCompress 的 gate 必须写 stage（before / main）`);
+      } else throw new Error(`${where}: onCompress gates require stage before or main`);
     } else {
-      if ((hook as { stage?: unknown }).stage !== undefined) throw new Error(`${where}：onCompress 的 observe 不写 stage`);
+      if ((hook as { stage?: unknown }).stage !== undefined) throw new Error(`${where}: onCompress observers cannot declare stage`);
       compressObservers.push({ hook, owner });
     }
   }
@@ -102,17 +102,17 @@ export function collectHooks(declared: { hook: HookDeclaration; owner: string }[
   const compressBefore: Owned<CompressBeforeHook>[] = [];
   const listed = new Set<string>();
   for (const id of gateOrder) {
-    if (listed.has(id)) throw new Error(`gateOrder 里重复：${id}`);
-    if (id === compressMain?.hook.id) throw new Error(`gateOrder 里不能列 onCompress 的主段（stage: "main"）：${id}`);
+    if (listed.has(id)) throw new Error(`Duplicate gateOrder entry: ${id}`);
+    if (id === compressMain?.hook.id) throw new Error(`gateOrder cannot include the main onCompress hook (stage: "main"): ${id}`);
     listed.add(id);
     const gate = gates.get(id);
-    if (!gate) throw new Error(`gateOrder 里的 ${id} 没有装配为 gate 钩子`);
+    if (!gate) throw new Error(`gateOrder entry ${id} is not a registered gate`);
     if (gate.at === "beforeTurn") ordered.push(gate.owned);
     else if (gate.at === "aroundTool") toolGates.push(gate.owned);
     else compressBefore.push(gate.owned);
   }
   const missing = [...gates.keys()].filter(id => !listed.has(id));
-  if (missing.length) throw new Error(`gate 钩子没有列进 gateOrder：${missing.join("、")}`);
+  if (missing.length) throw new Error(`Gates missing from gateOrder: ${missing.join(", ")}`);
   return { gates: ordered, toolGates, toolObservers, afterTurn, onSessionLoad, onModelAttempt, onModelError,
     onDelivered, compressBefore, ...(compressMain ? { compressMain } : {}), compressObservers };
 }

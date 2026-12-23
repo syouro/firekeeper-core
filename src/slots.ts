@@ -88,37 +88,37 @@ export class Slots {
   handle(owner: string): MountContext["slots"] {
     return {
       post: (conversation, id, content) => {
-        if (!this.sealed) throw new Error("装配完成之前不能 post 槽");
+        if (!this.sealed) throw new Error("Cannot post to a slot before assembly completes");
         const owned = this.slots.get(id);
-        if (!owned) throw new Error(`槽未登记：${id}`);
-        if (owned.owner !== owner) throw new Error(`机制 ${owner} 不能 post 槽 ${id}，它归 ${owned.owner}`);
-        if (owned.slot.refresh.mode !== "oneShot") throw new Error(`槽 ${id} 不是 oneShot，不能 post`);
-        if (typeof conversation !== "string" || !conversation.trim()) throw new Error("conversation 不能为空");
+        if (!owned) throw new Error(`Unregistered slot: ${id}`);
+        if (owned.owner !== owner) throw new Error(`Mechanism ${owner} cannot post to slot ${id} owned by ${owned.owner}`);
+        if (owned.slot.refresh.mode !== "oneShot") throw new Error(`Slot ${id} does not accept posts because it is not oneShot`);
+        if (typeof conversation !== "string" || !conversation.trim()) throw new Error("conversation must not be empty");
         const state = this.state(conversation);
         if (content === undefined) { state.posts.delete(id); return; }
-        if (typeof content !== "string") throw new Error(`槽 ${id} 的内容必须是字符串`);
+        if (typeof content !== "string") throw new Error(`Slot ${id} content must be a string`);
         state.posts.set(id, { content, version: ++this.version });
       },
     };
   }
   register(declared: OwnedSlot[]): void {
     for (const { slot, owner } of declared) {
-      if (typeof slot.id !== "string" || !slot.id.startsWith(`${owner}.`) || slot.id.length === owner.length + 1) throw new Error(`机制 ${owner} 的槽 id 必须以 ${owner}. 开头：${slot.id}`);
-      if (this.slots.has(slot.id)) throw new Error(`槽重复登记：${slot.id}`);
-      const where = `机制 ${owner} 的槽 ${slot.id}`;
+      if (typeof slot.id !== "string" || !slot.id.startsWith(`${owner}.`) || slot.id.length === owner.length + 1) throw new Error(`Mechanism ${owner} requires slot ids prefixed with ${owner}. (received ${slot.id})`);
+      if (this.slots.has(slot.id)) throw new Error(`Duplicate slot registration: ${slot.id}`);
+      const where = `Mechanism ${owner} slot ${slot.id}`;
       const mode = slot.refresh?.mode;
-      if (!MODES.has(mode)) throw new Error(`${where}：刷新方式不合法：${String(mode)}`);
-      if (slot.refresh.mode === "reentry" && !positiveInteger(slot.refresh.gapMs)) throw new Error(`${where}：gapMs 必须是正整数`);
-      if (mode === "oneShot" && slot.provide !== undefined) throw new Error(`${where}：oneShot 的内容来自 post，不能写 provide`);
-      if (mode !== "oneShot" && typeof slot.provide !== "function") throw new Error(`${where}：必须写 provide`);
-      if (slot.switchLevel !== undefined && !isSwitchLevel(slot.switchLevel)) throw new Error(`${where}：switchLevel 必须是 green / yellow / red`);
+      if (!MODES.has(mode)) throw new Error(`${where}: invalid refresh mode: ${String(mode)}`);
+      if (slot.refresh.mode === "reentry" && !positiveInteger(slot.refresh.gapMs)) throw new Error(`${where}: gapMs must be a positive integer`);
+      if (mode === "oneShot" && slot.provide !== undefined) throw new Error(`${where}: oneShot slots receive posts and cannot declare provide`);
+      if (mode !== "oneShot" && typeof slot.provide !== "function") throw new Error(`${where}: provide is required`);
+      if (slot.switchLevel !== undefined && !isSwitchLevel(slot.switchLevel)) throw new Error(`${where}: switchLevel must be green, yellow or red`);
       this.slots.set(slot.id, { slot, owner });
     }
   }
 
   // 核自己的槽（recap）不带机制前缀，是保留名。
   registerKernel(slot: SlotDeclaration): void {
-    if (this.slots.has(slot.id)) throw new Error(`槽重复登记：${slot.id}`);
+    if (this.slots.has(slot.id)) throw new Error(`Duplicate slot registration: ${slot.id}`);
     this.slots.set(slot.id, { slot, owner: "kernel" });
   }
 
@@ -128,12 +128,12 @@ export class Slots {
     const resolve = (kind: string): Layout => {
       const done = this.layouts.get(kind);
       if (done) return done;
-      if (resolving.has(kind)) throw new Error(`布局的 extends 成环：${[...resolving, kind].join(" → ")}`);
+      if (resolving.has(kind)) throw new Error(`Cycle in layout inheritance: ${[...resolving, kind].join(" → ")}`);
       resolving.add(kind);
       const declared = kinds[kind].layout;
       let base = EMPTY;
       if (declared?.extends !== undefined) {
-        if (!Object.hasOwn(kinds, declared.extends)) throw new Error(`回合种类 ${kind} 的布局 extends 的种类未登记：${declared.extends}`);
+        if (!Object.hasOwn(kinds, declared.extends)) throw new Error(`Layout for turn kind ${kind} extends an unregistered kind: ${declared.extends}`);
         base = resolve(declared.extends);
       }
       const layout: Layout = {
@@ -151,48 +151,48 @@ export class Slots {
   }
 
   private check(kind: string, layout: Layout, required?: string, prompts?: PromptResolver & { placeholders(key: string): string[] | undefined }): void {
-    const where = `回合种类 ${kind} 的布局`;
+    const where = `Layout for turn kind ${kind}`;
     // 历史被截了、摘要却不在请求里，就是无声蒸发。
     const placed = new Map<string, Area[]>();
     const groups = new Set<string>();
     for (const area of AREAS) {
       const entries: unknown = layout[area];
-      if (!Array.isArray(entries)) throw new Error(`${where}：${area} 必须是数组`);
+      if (!Array.isArray(entries)) throw new Error(`${where}: ${area} must be an array`);
       const inArea = new Set<string>();
       for (const entry of entries) {
         if (isBreak(entry)) {
-          if ("group" in entry || "slots" in entry) throw new Error(`${where}：组不能混合缓存切点`);
-          if (area !== "system") throw new Error(`${where}：缓存切点只能放在 system`);
+          if ("group" in entry || "slots" in entry) throw new Error(`${where}: a group cannot also be a cache break`);
+          if (area !== "system") throw new Error(`${where}: cache breaks are allowed only in system`);
           continue;
         }
         let ids: string[];
         if (typeof entry === "string") ids = [entry];
         else {
-          if (!entry || typeof entry !== "object" || Array.isArray(entry) || !("group" in entry) || typeof entry.group !== "string" || !entry.group.trim()) throw new Error(`${where}：${area} 里只能是槽 id或合法布局组`);
-          if ("cacheBreak" in entry) throw new Error(`${where}：组不能混合缓存切点`);
-          if (groups.has(entry.group)) throw new Error(`${where}：组重名：${entry.group}`);
+          if (!entry || typeof entry !== "object" || Array.isArray(entry) || !("group" in entry) || typeof entry.group !== "string" || !entry.group.trim()) throw new Error(`${where}: ${area} accepts only slot ids or valid layout groups`);
+          if ("cacheBreak" in entry) throw new Error(`${where}: a group cannot also be a cache break`);
+          if (groups.has(entry.group)) throw new Error(`${where}: duplicate group name: ${entry.group}`);
           groups.add(entry.group);
-          if (!("slots" in entry) || !Array.isArray(entry.slots) || !entry.slots.length || entry.slots.some((id: unknown) => typeof id !== "string")) throw new Error(`${where}：组slots必须是非空槽id数组，不允许嵌套或缓存切点`);
+          if (!("slots" in entry) || !Array.isArray(entry.slots) || !entry.slots.length || entry.slots.some((id: unknown) => typeof id !== "string")) throw new Error(`${where}: group slots must be a nonempty array of slot ids without nested groups or cache breaks`);
           for (const field of ["open", "close", "separator", "leadKey"] as const) {
-            if (field in entry && typeof entry[field] !== "string") throw new Error(`${where}：组${field}必须是字符串`);
+            if (field in entry && typeof entry[field] !== "string") throw new Error(`${where}: group field ${field} must be a string`);
           }
           if ("leadKey" in entry) {
             const key = entry.leadKey as string;
-            if (!prompts?.has(key)) throw new Error(`${where}：组导语未登记：${key}`);
-            if (prompts.placeholders(key)?.length) throw new Error(`${where}：组导语不能含占位符：${key}`);
+            if (!prompts?.has(key)) throw new Error(`${where}: unregistered group lead prompt: ${key}`);
+            if (prompts.placeholders(key)?.length) throw new Error(`${where}: group lead prompt cannot contain placeholders: ${key}`);
             prompts.get(key);
           }
           ids = entry.slots;
         }
         for (const id of ids) {
           const owned = this.slots.get(id);
-          if (!owned) throw new Error(`${where}：槽未登记：${id}`);
-          if (inArea.has(id)) throw new Error(`${where}：${area} 里重复：${id}`);
+          if (!owned) throw new Error(`${where}: unregistered slot: ${id}`);
+          if (inArea.has(id)) throw new Error(`${where}: duplicate entry in ${area}: ${id}`);
           inArea.add(id);
           const mode = owned.slot.refresh.mode;
           if (!ALLOWED[area].includes(mode)) {
             const allowed = AREAS.filter(candidate => ALLOWED[candidate].includes(mode));
-            throw new Error(`${where}：${mode} 的槽 ${id} 不能放在 ${area}，可用区域为 ${allowed.join("、")}`);
+            throw new Error(`${where}: ${mode} slot ${id} cannot appear in ${area}. Allowed areas: ${allowed.join(", ")}`);
           }
           placed.set(id, [...(placed.get(id) ?? []), area]);
         }
@@ -201,10 +201,10 @@ export class Slots {
     for (const [id, areas] of placed) {
       const mode = this.slots.get(id)?.slot.refresh.mode;
       const both = areas.includes("system") && areas.includes("prefix");
-      if (mode === "baselineDelta" && !both) throw new Error(`${where}：baselineDelta 的槽 ${id} 必须同时放在 system 和 prefix`);
-      if (mode !== "baselineDelta" && areas.length > 1) throw new Error(`${where}：槽 ${id} 只能出现在一个区域`);
+      if (mode === "baselineDelta" && !both) throw new Error(`${where}: baselineDelta slot ${id} must appear in both system and prefix`);
+      if (mode !== "baselineDelta" && areas.length > 1) throw new Error(`${where}: slot ${id} can appear in only one area`);
     }
-    if (required !== undefined && !placed.get(required)?.includes("system")) throw new Error(`${where}：装了压缩，system 里必须放 ${required}`);
+    if (required !== undefined && !placed.get(required)?.includes("system")) throw new Error(`${where}: compression requires system to include ${required}`);
   }
 
   seal(): void { this.sealed = true; }
@@ -286,7 +286,7 @@ export class Slots {
     }
     input.signal?.throwIfAborted();
     if (raw !== undefined && typeof raw !== "string") {
-      report(input.onError, { hook: id, at: "slot", error: new Error(`槽 ${id} 交回的不是字符串`) });
+      report(input.onError, { hook: id, at: "slot", error: new Error(`Slot ${id} returned a non-string value`) });
       return { ok: false };
     }
     return { ok: true, ...(raw !== undefined && raw.trim() ? { content: raw } : {}) };

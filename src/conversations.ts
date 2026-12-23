@@ -15,8 +15,8 @@ export function conversationInfo(row: ConversationRow): ConversationInfo {
 
 export function newConversationId(store: AgentStore, id: unknown): string {
   if (id === undefined) return randomUUID();
-  if (typeof id !== "string" || !id.trim()) throw new Error("会话 id 不能为空");
-  if (store.hasConversation(id)) throw new Error(`会话已存在：${id}`);
+  if (typeof id !== "string" || !id.trim()) throw new Error("Conversation id must not be empty");
+  if (store.hasConversation(id)) throw new Error(`Conversation already exists: ${id}`);
   return id;
 }
 
@@ -40,7 +40,7 @@ export interface TurnInFlight {
 // 一次性拷贝她此刻看到的视图：摘要、切点以后给模型看的行、槽状态。之后两边互不相干。
 export function forkView(deps: ForkDeps, from: string, options: { id?: string } = {}, turn?: TurnInFlight): ConversationInfo {
   const { store, timeline, slots, clock, usages } = deps;
-  if (typeof from !== "string" || !store.hasConversation(from)) throw new Error(`会话不存在：${String(from)}`);
+  if (typeof from !== "string" || !store.hasConversation(from)) throw new Error(`Conversation not found: ${String(from)}`);
   const id = newConversationId(store, options.id);
   const summary = store.loadSummary(from);
   const usage = usages.get(from);
@@ -59,7 +59,7 @@ export function forkView(deps: ForkDeps, from: string, options: { id?: string } 
       store.saveSummary(id, target);
       for (const lifecycle of deps.summaryLifecycles) {
         const result: unknown = lifecycle.fork?.({ from, to: id, source: structuredClone(summary), target: structuredClone(target) });
-        if (result !== undefined) throw new Error("summaryLifecycle.fork 必须同步返回void");
+        if (result !== undefined) throw new Error("summaryLifecycle.fork must return void synchronously");
       }
     }
   });

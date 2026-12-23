@@ -19,7 +19,7 @@ export function matchesAcceptedInput(
 
 /** Compute the versioned digest used to check an accepted input on retry. */
 export function inputDigest(input: TurnEvent["input"]): string {
-  const parts = input.attachments === undefined ? [] : checkUserParts(input.attachments, "附件");
+  const parts = input.attachments === undefined ? [] : checkUserParts(input.attachments, "Attachments");
   const canonical = ["firekeeper.input.v1", input.text, parts.map(part => part.type === "text"
     ? ["text", part.text, part.note ?? null] : ["image", part.mediaType, part.data])];
   return `sha256-v1:${createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex")}`;
@@ -59,15 +59,15 @@ export function retryInput(
   store: AgentStore, event: TurnEvent, retryOf: string, digest: string, timeline: Timeline,
 ): AcceptedInputRow {
   const invalid = (message: string): never => { throw new TurnError("invalid", message); };
-  if (typeof retryOf !== "string" || !retryOf.trim() || event.by !== "user" || event.reply.to !== "inline") invalid("retryOf 只用于 user inline 输入");
+  if (typeof retryOf !== "string" || !retryOf.trim() || event.by !== "user" || event.reply.to !== "inline") invalid("retryOf requires a user input with an inline reply");
   const row = store.acceptedInput(event.conversation, retryOf);
-  if (!row) return invalid("重试输入不存在于当前会话");
-  if (!/^sha256-v1:[0-9a-f]{64}$/.test(row.inputDigest)) throw new Error("已接纳输入摘要版本未知或损坏");
-  if (event.id === row.id || event.id === row.lastEventId) invalid("重试必须使用新的 event.id");
+  if (!row) return invalid("The input to retry does not exist in this conversation");
+  if (!/^sha256-v1:[0-9a-f]{64}$/.test(row.inputDigest)) throw new Error("The accepted input digest is corrupt or has an unknown version");
+  if (event.id === row.id || event.id === row.lastEventId) invalid("Retry requires a new event.id");
   const status = retryStatus(store, row, event.source, event.turnKind, timeline);
-  if (row.inputDigest !== digest || status === "retry_source_mismatch") invalid("重试输入、来源或回合种类与原输入不符");
-  if (status === "retry_not_latest") invalid("只能重试时间线末尾的已接纳输入");
-  if (status === "retry_summarized") invalid("输入已进入摘要，不能重试");
-  if (status !== "ready") invalid("输入不具备安全重试条件");
+  if (row.inputDigest !== digest || status === "retry_source_mismatch") invalid("Retry input, source or turn kind differs from the original");
+  if (status === "retry_not_latest") invalid("Only the latest accepted input at the end of the timeline can be retried");
+  if (status === "retry_summarized") invalid("Cannot retry an input already included in the summary");
+  if (status !== "ready") invalid("This input is not eligible for a safe retry");
   return row;
 }

@@ -51,18 +51,18 @@ export class AuxiliaryRunner {
   constructor(private readonly deps: AuxiliaryDeps) {}
 
   async run(request: AuxiliaryRequest): Promise<AuxiliaryResult> {
-    if (this.busy) throw new Error("同一压缩操作的辅助回合必须串行");
+    if (this.busy) throw new Error("Auxiliary turns within a compression operation must run serially");
     this.busy = true;
     try {
       const result = await this.execute(request);
-      if (result.kind === "confirmation-blocked") throw new Error("压缩辅助回合收到未知确认结局");
+      if (result.kind === "confirmation-blocked") throw new Error("Unknown confirmation outcome in a compression auxiliary turn");
       return result;
     } finally { this.busy = false; }
   }
 
   async runFromTool(request: ToolAuxiliaryRequest, scope: ToolScope): Promise<ToolAuxiliaryResult> {
     const { signal, confirmation, ...input } = request;
-    if (confirmation !== "inherit" && confirmation !== "unattended") throw new Error("辅助确认方式无效");
+    if (confirmation !== "inherit" && confirmation !== "unattended") throw new Error("Invalid auxiliary confirmation mode");
     const event = this.deps.event;
     const childSignal = signal && event.signal ? AbortSignal.any([signal, event.signal]) : signal ?? event.signal;
     return this.execute({ ...input, turnKind: event.turnKind }, {
@@ -75,17 +75,17 @@ export class AuxiliaryRunner {
   private async execute(request: AuxiliaryRequest, scope?: ToolRun): Promise<ToolAuxiliaryResult> {
     const d = this.deps;
     const declared = scope?.plan ?? d.plans.get(request.turnKind);
-    if (!declared) throw new Error(`辅助回合种类未登记：${request.turnKind}`);
+    if (!declared) throw new Error(`Unregistered auxiliary turn kind: ${request.turnKind}`);
     if (!Array.isArray(request.tools) ||
       request.tools.some(name => typeof name !== "string" || (!scope && !declared.tools.has(name)))) {
-      throw new Error("辅助工具必须属于已登记投影");
+      throw new Error("Auxiliary tools must belong to the registered tool projection");
     }
-    if (new Set(request.tools).size !== request.tools.length) throw new Error("辅助工具子集不能重复");
+    if (new Set(request.tools).size !== request.tools.length) throw new Error("The auxiliary tool subset contains duplicate names");
     const declaredMax = scope ? declared.maxToolRounds : resolveMaxToolRounds(declared.maxToolRounds,
       d.readMaxToolRounds, { by: "system", replyTo: "caller", turnKind: request.turnKind });
     const requestedMax = request.maxToolRounds ?? declaredMax;
     if (!Number.isSafeInteger(requestedMax) || requestedMax < 1 || (!scope && requestedMax > declaredMax)) {
-      throw new Error("辅助工具轮数只能收紧既有上限");
+      throw new Error("Auxiliary tool rounds cannot exceed the existing limit");
     }
     const max = Math.min(requestedMax, declaredMax);
     const roundsExhausted = d.prompts.get(request.roundsExhaustedKey ?? "tools.roundsExhausted");
@@ -114,8 +114,8 @@ export class AuxiliaryRunner {
       agentId: d.agentId, conversation: event.conversation, turnKind: request.turnKind,
       prompts: d.prompts, clock: d.clock, signal,
       fork: options => {
-        if (scope) throw new Error("工具内辅助执行不分叉");
-        if (!executing) throw new Error("fork 只能在工具执行期间调用");
+        if (scope) throw new Error("Auxiliary execution within a tool cannot fork");
+        if (!executing) throw new Error("fork is available only during tool execution");
         return d.fork(options);
       },
     };
@@ -164,7 +164,7 @@ export class AuxiliaryRunner {
         { eventId: event.id, conversation: event.conversation, purpose: scope ? "turn" : "compress",
           auxiliary: true, hooks: d.hooks }, () => {
           if (calls.length && !available) {
-            if (!state.denied) throw new ModelRequestError("未提供工具时模型仍返回工具调用", { kind: "response" });
+            if (!state.denied) throw new ModelRequestError("The model returned tool calls when no tools were offered", { kind: "response" });
             calls.length = 0;
           }
         }, port => project({ messages: input, start: 0, policy: d.imagePolicy, prompts: d.prompts }, port.capabilities?.vision === true).messages,
@@ -196,7 +196,7 @@ export class AuxiliaryRunner {
         if (confirmation.blocked) return confirmation.blocked;
         if (ran.result.end) return result("silent", textOf(ran.result.content));
         const content = checkToolContent(ran.result.content, budget);
-        if (content === undefined) throw new Error(`辅助工具 ${call.name} 交回的content不合法`);
+        if (content === undefined) throw new Error(`Auxiliary tool ${call.name} returned invalid content`);
         messages.push({ role: "tool", toolCallId: call.id, content, ...(ran.result.keep ? { elided: false } : {}) });
       }
     }

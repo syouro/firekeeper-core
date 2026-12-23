@@ -6,7 +6,7 @@ export type SpokeWrite = (sql: SqlHandle) => undefined;
 export function applySpokeWrite(write: SpokeWrite, sql: SqlHandle): void {
   let active = true;
   function handle(): SqlHandle {
-    if (!active) throw new Error("主回复提交句柄已经失效");
+    if (!active) throw new Error("The reply commit handle has expired");
     return sql;
   }
   const scoped: SqlHandle = {
@@ -21,10 +21,10 @@ export function applySpokeWrite(write: SpokeWrite, sql: SqlHandle): void {
     if (result !== undefined) {
       // 异步函数可能已经开始执行；失效句柄会拒绝迟到写入，这里接收它最终的拒绝。
       void Promise.resolve(result).catch(() => undefined);
-      throw new Error("主回复提交回调必须同步完成且无返回值");
+      throw new Error("The reply commit callback must complete synchronously and return no value");
     }
   } catch (error) {
-    throw new Error("主回复事务写入失败", { cause: error });
+    throw new Error("Failed to write the reply transaction", { cause: error });
   } finally {
     active = false;
   }

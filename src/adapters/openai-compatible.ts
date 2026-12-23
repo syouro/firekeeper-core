@@ -44,7 +44,7 @@ export function toOpenAIMessages(
   if (system) result.push({ role: "system", content: system });
   for (const message of messages) {
     if (message.role === "tool") {
-      if (!message.toolCallId) throw new Error("工具结果缺少 toolCallId");
+      if (!message.toolCallId) throw new Error("Tool result is missing toolCallId");
       result.push({ role: "tool", content: textContent(message.content) || "(no output)", tool_call_id: message.toolCallId });
     } else if (message.role === "assistant") {
       const gemini = signatureScope !== undefined;
@@ -81,7 +81,7 @@ export function toOpenAIMessages(
 export function toOpenAITools(tools?: ToolSpec[]) {
   for (const tool of tools ?? []) {
     if (!validToolName(tool.name) || tool.name.length > 64) {
-      throw new ModelRequestError(`OpenAI 工具名不合法：${String(tool.name)}（须为 1–64 个字母、数字、下划线或横线）`, { kind: "request" });
+      throw new ModelRequestError(`Invalid OpenAI tool name: ${String(tool.name)} (expected 1–64 letters, digits, underscores or hyphens)`, { kind: "request" });
     }
   }
   return tools?.length ? tools.map(tool => ({
@@ -146,20 +146,20 @@ function checkedHeaders(input: OpenAICompatibleOptions["defaultHeaders"]): Heade
   const headers = new Headers();
   if (input === undefined) return headers;
   if (!input || typeof input !== "object" || Array.isArray(input)) {
-    throw new TypeError("defaultHeaders 必须是请求头键值对象");
+    throw new TypeError("defaultHeaders must be an object mapping header names to values");
   }
   for (const [name, value] of Object.entries(input)) {
     if (["authorization", "x-goog-api-key"].includes(name.toLowerCase())) {
-      throw new TypeError(`defaultHeaders 不能覆盖认证头 ${name}`);
+      throw new TypeError(`defaultHeaders cannot override authentication header ${name}`);
     }
-    if (typeof value !== "string") throw new TypeError("defaultHeaders 的值必须是字符串");
+    if (typeof value !== "string") throw new TypeError("defaultHeaders values must be strings");
     try {
       validateHeaderName(name);
       validateHeaderValue(name, value);
       headers.set(name, value);
     } catch {
       // 底层异常可能包含原始请求头值。
-      throw new TypeError("defaultHeaders 包含非法请求头名称或值");
+      throw new TypeError("defaultHeaders contains an invalid header name or value");
     }
   }
   return headers;
@@ -210,9 +210,9 @@ export class OpenAICompatibleModel implements ModelPort {
 
   constructor(protected readonly options: OpenAICompatibleOptions) {
     for (const key of ["stripPriorTurnReasoning", "toolChoiceNone", "ignoreUnexpectedToolCalls"] as const) {
-      if (options[key] !== undefined && typeof options[key] !== "boolean") throw new TypeError(`${key} 必须是 boolean`);
+      if (options[key] !== undefined && typeof options[key] !== "boolean") throw new TypeError(`${key} must be a boolean`);
     }
-    if (options.vision !== undefined && typeof options.vision !== "boolean") throw new TypeError("vision 必须是 boolean");
+    if (options.vision !== undefined && typeof options.vision !== "boolean") throw new TypeError("vision must be a boolean");
     this.capabilities = Object.freeze({ vision: options.vision === true });
     this.firstProgressMs = progressTimeoutMs(options.firstProgressTimeoutMs, "firstProgressTimeoutMs");
     this.idleMs = progressTimeoutMs(options.idleTimeoutMs, "idleTimeoutMs");
@@ -249,14 +249,14 @@ export class OpenAICompatibleModel implements ModelPort {
       const details = capture.failure(error, failure.details, request);
       if (!this.protectTransport || error instanceof ModelRequestError) {
         if (this.headerValues.length) {
-          throw new ModelRequestError(capture.redact(failure.message) ?? "模型请求失败", details);
+          throw new ModelRequestError(capture.redact(failure.message) ?? "Model request failed", details);
         }
         throw new ModelRequestError(failure.message, details, { cause: failure.cause });
       }
       const { kind, status, retryAfterMs, diagnostic } = details;
       // SDK 的 message、code 和 cause 都可能回显请求头，服务商字段只走脱敏诊断口。
-      const provider = this.vertex ? "Gemini Vertex" : "模型端点";
-      throw new ModelRequestError(`${provider} 请求失败（${failure.details.status ?? kind}）`,
+      const provider = this.vertex ? "Gemini Vertex" : "Model endpoint";
+      throw new ModelRequestError(`${provider} request failed (${failure.details.status ?? kind})`,
         { kind, status, retryAfterMs, diagnostic });
     }
   }
@@ -356,21 +356,21 @@ export class OpenAICompatibleModel implements ModelPort {
     capture.finish(!hasText && !hasToolProgress);
     if (finishReason === null || finishReason === "length" || finishReason === "content_filter"
       || (vertex && finishReason.toUpperCase() === "SAFETY")) {
-      const reason = finishReason ?? "缺少结束标记";
-      throw new ModelRequestError(`模型响应未完成：${reason}`, {
+      const reason = finishReason ?? "missing finish marker";
+      throw new ModelRequestError(`Incomplete model response: ${reason}`, {
         kind: finishReason === null ? "interrupted" : "response",
         ...(finishReason === "length" ? { code: "MODEL_OUTPUT_LIMIT" } : {}),
       });
     }
     if (textOnly && !hasText) {
-      throw new ModelRequestError("无工具请求未返回有效正文", { kind: "response", code: "MODEL_TOOLLESS_EMPTY" });
+      throw new ModelRequestError("The model returned no usable text for a request without tools", { kind: "response", code: "MODEL_TOOLLESS_EMPTY" });
     }
     const signed = vertex && vertexStream?.complete(vertex.scope);
     if (signed) {
       const calls = signed.calls.map(partial => {
         const call = parseToolCall(partial);
         if (partial.signature !== undefined && call.invalidArgs) {
-          throw new ModelRequestError("Gemini Vertex 带签名的工具参数不是有效 JSON", { kind: "response" });
+          throw new ModelRequestError("Signed Gemini Vertex tool arguments are not valid JSON", { kind: "response" });
         }
         return call;
       });
@@ -378,7 +378,7 @@ export class OpenAICompatibleModel implements ModelPort {
     } else {
       for (const [, partial] of [...accumulator].sort(([a], [b]) => a - b)) {
         if (!partial.id || !partial.name) {
-          throw new ModelRequestError("模型返回的工具调用不完整", { kind: "response" });
+          throw new ModelRequestError("The model returned an incomplete tool call", { kind: "response" });
         }
         yield { type: "tool_call", call: parseToolCall(partial) };
       }
@@ -403,11 +403,11 @@ export function isDeepSeekReasoningEffort(value: unknown): value is DeepSeekReas
 export class DeepSeekModel extends OpenAICompatibleModel {
   constructor(options: Omit<OpenAICompatibleOptions, "geminiVertex">
     & { thinking?: boolean; reasoningEffort?: DeepSeekReasoningEffort }) {
-    if ("geminiVertex" in options) throw new TypeError("Gemini Vertex 须通过 OpenAICompatibleModel 装配");
+    if ("geminiVertex" in options) throw new TypeError("Configure Gemini Vertex through OpenAICompatibleModel");
     super({ ...options, baseURL: options.baseURL ?? "https://api.deepseek.com" });
     this.thinking = options.thinking ?? true;
     if (options.reasoningEffort !== undefined && !isDeepSeekReasoningEffort(options.reasoningEffort)) {
-      throw new TypeError("DeepSeek reasoningEffort 必须为 low、high 或 max");
+      throw new TypeError("DeepSeek reasoningEffort must be low, high or max");
     }
     this.effort = options.reasoningEffort ?? "high";
   }

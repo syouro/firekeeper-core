@@ -45,36 +45,36 @@ const positiveInteger = (value: unknown) => typeof value === "number" && Number.
 const failure = (content: string): ToolResult => ({ content, isError: true });
 
 function checkTool({ tool, owner }: OwnedTool, prompts: Prompts, kinds: ReadonlySet<string>): void {
-  const where = `工具 ${tool.name}（机制 ${owner}）`;
-  if (!Array.isArray(tool.turnKinds)) throw new Error(`${where}：turnKinds 必须是数组，只供借用时写空数组`);
-  for (const kind of tool.turnKinds) if (!kinds.has(kind)) throw new Error(`${where}：回合种类未登记：${kind}`);
+  const where = `Tool ${tool.name} (mechanism ${owner})`;
+  if (!Array.isArray(tool.turnKinds)) throw new Error(`${where}: turnKinds must be an array. Use an empty array for a grant-only tool`);
+  for (const kind of tool.turnKinds) if (!kinds.has(kind)) throw new Error(`${where}: unregistered turn kind: ${kind}`);
   if (tool.actions === undefined) return;
   const names = Object.keys(tool.actions);
-  if (!names.length) throw new Error(`${where}：actions 不能为空`);
+  if (!names.length) throw new Error(`${where}: actions must not be empty`);
   const properties = isRecord(tool.parameters.properties) ? tool.parameters.properties : undefined;
-  if (!properties || !isRecord(properties.action)) throw new Error(`${where}：有 actions 时参数表里必须有 action`);
+  if (!properties || !isRecord(properties.action)) throw new Error(`${where}: tools with actions must declare an action parameter`);
   const placeholders = [...new Set(prompts.placeholders(tool.descriptionKey) ?? [])];
-  if (placeholders.join(",") !== "actions") throw new Error(`${where}：描述文案 ${tool.descriptionKey} 必须包含且只能使用 {{actions}} 占位符`);
+  if (placeholders.join(",") !== "actions") throw new Error(`${where}: description ${tool.descriptionKey} must include {{actions}} as its only placeholder`);
   for (const [name, action] of Object.entries(tool.actions)) {
     const placeholdersOf = prompts.placeholders(action.descriptionKey);
-    if (!placeholdersOf) throw new Error(`${where}：动作 ${name} 的文案未登记：${action.descriptionKey}`);
-    if (placeholdersOf.length) throw new Error(`${where}：动作 ${name} 的文案 ${action.descriptionKey} 不能带占位符`);
+    if (!placeholdersOf) throw new Error(`${where}: unregistered prompt for action ${name}: ${action.descriptionKey}`);
+    if (placeholdersOf.length) throw new Error(`${where}: action ${name} prompt ${action.descriptionKey} cannot contain placeholders`);
     for (const param of action.params ?? []) {
-      if (param === "action" || !Object.hasOwn(properties, param)) throw new Error(`${where}：动作 ${name} 的参数 ${param} 不在参数表里`);
+      if (param === "action" || !Object.hasOwn(properties, param)) throw new Error(`${where}: action ${name} references undeclared parameter ${param}`);
     }
   }
 }
 
 function checkGrant(grant: ToolGrant, kind: string, tool: OwnedTool | undefined): void {
-  const where = `回合种类 ${kind} 的工具 ${grant.tool}`;
-  if (!tool) throw new Error(`${where} 没有装配`);
+  const where = `Turn kind ${kind} tool ${grant.tool}`;
+  if (!tool) throw new Error(`${where} is not registered`);
   if (grant.actions !== undefined) {
-    if (!tool.tool.actions) throw new Error(`${where} 没有动作，不能写 actions`);
-    if (!Array.isArray(grant.actions) || !grant.actions.length) throw new Error(`${where}：actions 不能为空`);
+    if (!tool.tool.actions) throw new Error(`${where} has no actions and cannot accept an actions grant`);
+    if (!Array.isArray(grant.actions) || !grant.actions.length) throw new Error(`${where}: actions must not be empty`);
     const unknown = grant.actions.filter(action => !Object.hasOwn(tool.tool.actions ?? {}, action));
-    if (unknown.length) throw new Error(`${where}：动作未登记：${unknown.join("、")}`);
+    if (unknown.length) throw new Error(`${where}: unregistered actions: ${unknown.join(", ")}`);
   }
-  if (grant.limit !== undefined && !positiveInteger(grant.limit)) throw new Error(`${where}：limit 必须是正整数`);
+  if (grant.limit !== undefined && !positiveInteger(grant.limit)) throw new Error(`${where}: limit must be a positive integer`);
 }
 
 // 门面工具：描述按开放的动作逐行拼，枚举换成子集，只给没开放动作用的参数去掉。
@@ -131,23 +131,23 @@ export function planTurnKinds(
   defaultRounds: number, offload = false,
 ): Map<string, TurnKindPlan> {
   const kinds = new Set(Object.keys(declared));
-  for (const kind of kinds) if (!kind.trim()) throw new Error("回合种类的名字不能为空");
+  for (const kind of kinds) if (!kind.trim()) throw new Error("Turn kind name must not be empty");
   for (const tool of tools) checkTool(tool, prompts, kinds);
   const byName = new Map(tools.map(item => [item.tool.name, item]));
   const plans = new Map<string, TurnKindPlan>();
   for (const [kind, declaration] of Object.entries(declared)) {
     for (const key of ["allowSpokeCommit", "allowDynamicFallback"] as const) {
       if (declaration[key] !== undefined && typeof declaration[key] !== "boolean") {
-        throw new Error(`回合种类 ${kind} 的 ${key} 必须是布尔值`);
+        throw new Error(`Turn kind ${kind} field ${key} must be a boolean`);
       }
     }
     if (declaration.allowEmptyReply !== undefined && declaration.allowEmptyReply !== true) {
-      throw new Error(`回合种类 ${kind} 的 allowEmptyReply 必须为 true`);
+      throw new Error(`Turn kind ${kind} requires allowEmptyReply to be true when specified`);
     }
-    if (declaration.maxToolRounds !== undefined && !positiveInteger(declaration.maxToolRounds)) throw new Error(`回合种类 ${kind} 的 maxToolRounds 必须是正整数`);
+    if (declaration.maxToolRounds !== undefined && !positiveInteger(declaration.maxToolRounds)) throw new Error(`Turn kind ${kind} requires maxToolRounds to be a positive integer`);
     const grants = new Map<string, ToolGrant>();
     for (const grant of declaration.tools ?? []) {
-      if (grants.has(grant.tool)) throw new Error(`回合种类 ${kind} 重复点名工具：${grant.tool}`);
+      if (grants.has(grant.tool)) throw new Error(`Turn kind ${kind} grants the same tool twice: ${grant.tool}`);
       checkGrant(grant, kind, byName.get(grant.tool));
       grants.set(grant.tool, grant);
     }
@@ -263,12 +263,12 @@ async function executeTool(tool: ToolDefinition, args: unknown, p: PipelineConte
   const context: ToolContext = {
     ...p.context,
     ...(writes ? { onSpokeCommit(write: SpokeWrite) {
-      if (scope.signal.aborted) throw new Error("只能在当前工具调用期间登记主回复提交回调");
+      if (scope.signal.aborted) throw new Error("Register reply commit callbacks only during the current tool call");
       writes.push(write);
     } } : {}),
     ...(run ? { runAuxiliary(request: ToolAuxiliaryRequest) {
-      if (scope.signal.aborted) return Promise.reject(new Error("辅助执行只能在当前工具执行期间调用"));
-      if (pending) return Promise.reject(new Error("同一工具的辅助执行必须串行"));
+      if (scope.signal.aborted) return Promise.reject(new Error("Auxiliary requests are allowed only during the current tool execution"));
+      if (pending) return Promise.reject(new Error("Auxiliary requests from the same tool must run serially"));
       const signal = request.signal ? AbortSignal.any([scope.signal, request.signal]) : scope.signal;
       const work = run({ ...request, signal }, tool.name);
       const release = () => { pending = undefined; };
@@ -332,7 +332,7 @@ async function confirmAndExecute(
     catch (error) { return toolFailure(error); }
     p.event.signal?.throwIfAborted();
     const confirmation = readConfirmation(raw);
-    if (confirmation === "invalid") return block("invalid", `工具 ${tool.name} 的确认声明不合法，本次操作未执行。`);
+    if (confirmation === "invalid") return block("invalid", `Tool ${tool.name} returned an invalid confirmation declaration. The operation was not executed.`);
     if (confirmation) {
       const { describe, grantKey } = confirmation;
       const permitted = grantKey !== undefined && p.store.listToolPermits().some(permit => permit.tool === tool.name && permit.key === grantKey);
@@ -400,18 +400,18 @@ function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed
         call: Object.freeze({ id: call.id, name: call.name, args }),
         ...(p.event.signal ? { signal: p.event.signal } : {}),
         next: next => {
-          if (used) throw new Error("next 只能调用一次");
+          if (used) throw new Error("next can be called only once");
           used = true;
           return layer(index + 1, next === undefined ? args : next);
         },
       });
     } catch (error) {
       // 里层 gate 的错经 next 传上来：文字照旧带外层前缀，by 指向真正出错的那个。
-      throw new TurnError("mechanism", `aroundTool 钩子 ${hook.id} 出错：${errorText(error)}`, error instanceof TurnError && error.by ? error.by : by);
+      throw new TurnError("mechanism", `aroundTool hook ${hook.id} failed: ${errorText(error)}`, error instanceof TurnError && error.by ? error.by : by);
     }
     const result = readResult(raw);
     // end 只能由 execute 带出：gate 加、改、去掉都不合法。
-    if (!result || result.end !== executed.end) throw new TurnError("mechanism", `aroundTool 钩子 ${hook.id} 的返回值不合法`, by);
+    if (!result || result.end !== executed.end) throw new TurnError("mechanism", `aroundTool hook ${hook.id} returned an invalid result`, by);
     return toolReceipt(result);
   };
   return layer(0, call.args);

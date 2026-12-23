@@ -5,11 +5,11 @@ import { REGISTRY } from "./registry.js";
 function kernelPrompts(): PromptEntry[] {
   const registered = new Set<string>(REGISTRY.map(entry => entry.key));
   for (const key of Object.keys(DEFAULTS)) {
-    if (!registered.has(key)) throw new Error(`提示词未登记：${key}`);
+    if (!registered.has(key)) throw new Error(`Unregistered prompt: ${key}`);
   }
   return REGISTRY.map(entry => {
     const value = DEFAULTS[entry.key];
-    if (value === undefined) throw new Error(`提示词没有默认值：${entry.key}`);
+    if (value === undefined) throw new Error(`Missing default for prompt: ${entry.key}`);
     return { ...entry, default: value };
   });
 }
@@ -22,7 +22,7 @@ function placeholdersOf(text: string): string[] {
 
 function renderTemplate(key: string, value: string, variables: Record<string, string | number>): string {
   return value.replace(placeholder, (_match, name: string) => {
-    if (variables[name] === undefined) throw new Error(`提示词 ${key} 缺少变量：${name}`);
+    if (variables[name] === undefined) throw new Error(`Prompt ${key} is missing variable: ${name}`);
     return String(variables[name]);
   });
 }
@@ -45,8 +45,8 @@ export function createPromptAccess(): { prompts: PromptResolver; bind(resolver: 
   let resolver: PromptResolver | undefined;
   let failed = false;
   const ready = (): PromptResolver => {
-    if (failed) throw new Error("文案解析器所属 agent 装配失败，不能使用");
-    if (!resolver) throw new Error("文案解析器尚未就绪，须等装配完成后使用");
+    if (failed) throw new Error("Cannot use the prompt resolver because agent assembly failed");
+    if (!resolver) throw new Error("The prompt resolver is unavailable until assembly completes");
     return resolver;
   };
   return {
@@ -71,18 +71,18 @@ export function createPromptResolver(
 } {
   const registry = new Map<string, PromptEntry>();
   for (const entry of [...kernelPrompts(), ...entries]) {
-    if (registry.has(entry.key)) throw new Error(`提示词重复登记：${entry.key}`);
+    if (registry.has(entry.key)) throw new Error(`Duplicate prompt registration: ${entry.key}`);
     const declared = [...new Set(entry.placeholders)].sort();
     const used = placeholdersOf(entry.default);
-    if (declared.join(",") !== used.join(",")) throw new Error(`提示词 ${entry.key} 的 placeholders 与默认文案不一致：声明 [${declared.join(", ")}]，文案里是 [${used.join(", ")}]`);
+    if (declared.join(",") !== used.join(",")) throw new Error(`Prompt ${entry.key} placeholders differ from the default template. Declared [${declared.join(", ")}], found [${used.join(", ")}]`);
     registry.set(entry.key, entry);
   }
   // 覆盖里多出登记之外的占位符，启动时不暴露，要等每次取文案才抛错，回合会一直失败；少用占位符不出错，放行。
   for (const [key, text] of Object.entries(overrides)) {
     const entry = registry.get(key);
-    if (!entry) throw new Error(`覆盖的提示词未登记：${key}`);
+    if (!entry) throw new Error(`Override for unregistered prompt: ${key}`);
     const extra = placeholdersOf(text).filter(name => !entry.placeholders.includes(name));
-    if (extra.length) throw new Error(`覆盖的提示词 ${key} 用了未登记的占位符：${extra.join(", ")}（登记的是 [${entry.placeholders.join(", ")}]）`);
+    if (extra.length) throw new Error(`Override for prompt ${key} uses undeclared placeholder ${extra.join(", ")} (declared [${entry.placeholders.join(", ")}])`);
   }
   return {
     has(key) { return registry.has(key); },
@@ -97,7 +97,7 @@ export function createPromptResolver(
     },
     get(key, variables = {}) {
       const entry = registry.get(key);
-      if (!entry) throw new Error(`提示词未登记：${key}`);
+      if (!entry) throw new Error(`Unregistered prompt: ${key}`);
       const value = readOverride?.(key) ?? overrides[key] ?? entry.default;
       return renderTemplate(key, value, variables);
     },

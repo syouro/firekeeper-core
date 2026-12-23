@@ -18,20 +18,20 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const idOf = (owner: string, key: string) => `${owner}\u0000${key}`;
 
 function checkSchedule(schedule: unknown, time: TimeView): TimerSchedule {
-  if (!isRecord(schedule) || Object.keys(schedule).length !== 1) throw new Error("schedule 必须是 { at } / { every } / { cron } 之一");
+  if (!isRecord(schedule) || Object.keys(schedule).length !== 1) throw new Error("schedule must be one of { at }, { every } or { cron }");
   if ("at" in schedule) {
-    if (typeof schedule.at !== "number" || !Number.isFinite(schedule.at)) throw new Error("schedule.at 必须是有限数");
+    if (typeof schedule.at !== "number" || !Number.isFinite(schedule.at)) throw new Error("schedule.at must be a finite number");
     return { at: schedule.at };
   }
   if ("every" in schedule) {
-    if (typeof schedule.every !== "number" || !Number.isInteger(schedule.every) || schedule.every < 1) throw new Error("schedule.every 必须是正整数");
+    if (typeof schedule.every !== "number" || !Number.isInteger(schedule.every) || schedule.every < 1) throw new Error("schedule.every must be a positive integer");
     return { every: schedule.every };
   }
   if ("cron" in schedule && typeof schedule.cron === "string") {
     time.nextCron(schedule.cron);
     return { cron: schedule.cron };
   }
-  throw new Error("schedule 必须是 { at } / { every } / { cron } 之一");
+  throw new Error("schedule must be one of { at }, { every } or { cron }");
 }
 
 function checkMissed(missed: unknown, schedule: TimerSchedule): TimerMissed {
@@ -42,15 +42,15 @@ function checkMissed(missed: unknown, schedule: TimerSchedule): TimerMissed {
     if (missed.withinMs === undefined) return { catchUp: true };
     if (typeof missed.withinMs === "number" && Number.isFinite(missed.withinMs) && missed.withinMs >= 0) return { catchUp: true, withinMs: missed.withinMs };
   }
-  throw new Error("missed 必须是 \"skip\" 或 { catchUp: true, withinMs? }");
+  throw new Error("missed must be \"skip\" or { catchUp: true, withinMs? }");
 }
 
 function encode(payload: unknown): string | undefined {
   if (payload === undefined) return undefined;
   let text: string | undefined;
   try { text = JSON.stringify(payload); }
-  catch (error) { throw new Error(`payload 无法编码成 JSON：${error instanceof Error ? error.message : String(error)}`); }
-  if (typeof text !== "string") throw new Error("payload 无法编码成 JSON");
+  catch (error) { throw new Error(`Cannot encode payload as JSON: ${error instanceof Error ? error.message : String(error)}`); }
+  if (typeof text !== "string") throw new Error("Cannot encode payload as JSON");
   return text;
 }
 
@@ -61,7 +61,7 @@ function parse(row: TimerRow): Parsed {
     const missed = JSON.parse(row.missed) as TimerMissed;
     return { row, schedule, missed, ...(row.payload !== undefined ? { payload: JSON.parse(row.payload) as unknown } : {}) };
   } catch (error) {
-    throw new Error(`定时器 ${row.owner}/${row.key} 损坏：${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Corrupt timer ${row.owner}/${row.key}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -90,9 +90,9 @@ export class Timers {
 
   register(declared: { handler: TimerHandlerDeclaration; owner: string }[]): void {
     for (const { handler, owner } of declared) {
-      if (typeof handler.id !== "string" || !handler.id.startsWith(`${owner}.`) || handler.id.length === owner.length + 1) throw new Error(`机制 ${owner} 的定时处理函数 id 必须以 ${owner}. 开头：${String(handler.id)}`);
-      if (this.handlers.has(handler.id)) throw new Error(`定时处理函数重复登记：${handler.id}`);
-      if (typeof handler.run !== "function") throw new Error(`定时处理函数 ${handler.id} 没有 run`);
+      if (typeof handler.id !== "string" || !handler.id.startsWith(`${owner}.`) || handler.id.length === owner.length + 1) throw new Error(`Mechanism ${owner} requires timer handler ids prefixed with ${owner}. (received ${String(handler.id)})`);
+      if (this.handlers.has(handler.id)) throw new Error(`Duplicate timer handler registration: ${handler.id}`);
+      if (typeof handler.run !== "function") throw new Error(`Timer handler ${handler.id} is missing run`);
       this.handlers.set(handler.id, { owner, run: handler.run });
     }
   }
@@ -127,8 +127,8 @@ export class Timers {
   inFlight(): number { return this.inflight.size; }
 
   resume(): void {
-    if (this.closed) throw new Error("agent 已关闭");
-    if (this.reporting || this.resuming) throw new Error("调度器正在报告错误或恢复");
+    if (this.closed) throw new Error("Agent is closed");
+    if (this.reporting || this.resuming) throw new Error("The scheduler is reporting an error or resuming");
     if (!this.failure) return;
     this.resuming = true;
     try {
@@ -164,12 +164,12 @@ export class Timers {
 
   handle(owner: string): TimerHandle {
     const own = (key: unknown) => {
-      if (typeof key !== "string" || !key) throw new Error("定时器 key 不能为空");
+      if (typeof key !== "string" || !key) throw new Error("Timer key must not be empty");
       return key;
     };
     const ready = () => {
-      if (!this.started) throw new Error("装配完成之前不能设定时器");
-      if (this.closed) throw new Error("agent 已关闭");
+      if (!this.started) throw new Error("Cannot set timers before assembly completes");
+      if (this.closed) throw new Error("Agent is closed");
     };
     return {
       set: spec => { ready(); return this.set(owner, spec); },
@@ -200,17 +200,17 @@ export class Timers {
   }
 
   private set(owner: string, spec: TimerSpec): TimerInfo {
-    if (!isRecord(spec)) throw new Error("定时器必须是对象");
-    if (typeof spec.key !== "string" || !spec.key) throw new Error("定时器 key 不能为空");
+    if (!isRecord(spec)) throw new Error("Timer specification must be an object");
+    if (typeof spec.key !== "string" || !spec.key) throw new Error("Timer key must not be empty");
     const handler = typeof spec.handler === "string" ? this.handlers.get(spec.handler) : undefined;
-    if (!handler) throw new Error(`定时处理函数未登记：${String(spec.handler)}`);
-    if (handler.owner !== owner) throw new Error(`机制 ${owner} 不能用定时处理函数 ${spec.handler}，它归 ${handler.owner}`);
+    if (!handler) throw new Error(`Unregistered timer handler: ${String(spec.handler)}`);
+    if (handler.owner !== owner) throw new Error(`Mechanism ${owner} cannot use timer handler ${spec.handler} owned by ${handler.owner}`);
     const schedule = checkSchedule(spec.schedule, this.deps.time);
     const missed = checkMissed(spec.missed, schedule);
     const payload = encode(spec.payload);
     const now = this.deps.clock.now();
     const nextAt = "at" in schedule ? schedule.at : "every" in schedule ? now + schedule.every : this.deps.time.nextCron(schedule.cron, now);
-    if (nextAt === undefined) throw new Error(`cron 表达式没有下一次：${(schedule as { cron: string }).cron}`);
+    if (nextAt === undefined) throw new Error(`Cron expression has no next occurrence: ${(schedule as { cron: string }).cron}`);
     const id = idOf(owner, spec.key);
     const existing = this.deps.store.timer(owner, spec.key);
     // 删了又设同一个 key 时接着正在跑的那个 revision 往上加，跑完才认得出被改过。

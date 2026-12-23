@@ -199,7 +199,7 @@ function checkInputState(state: AcceptedInputState): void {
   if (!["active", "spoke", "silent", "failed"].includes(state.state)
     || (state.state === "failed") !== (state.failureReason !== undefined)
     || (state.failureReason !== undefined && !["cancelled", "invalid", "model", "mechanism", "internal"].includes(state.failureReason))
-    || typeof state.toolPipelineStarted !== "boolean" || !state.lastEventId?.trim()) throw new Error("输入尝试状态不合法");
+    || typeof state.toolPipelineStarted !== "boolean" || !state.lastEventId?.trim()) throw new Error("Invalid input attempt state");
 }
 
 function sqlHandle(db: Database.Database): SqlHandle {
@@ -268,7 +268,7 @@ export class SqliteStore implements AgentStore {
   constructor(path: string, { busyTimeoutMs = 5000 }: { busyTimeoutMs?: number } = {}) {
     // better-sqlite3 以有符号 32 位毫秒数设置 SQLite 的锁等待时间。
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 0x7fffffff) {
-      throw new RangeError("busyTimeoutMs 必须是 0 至 2147483647 的整数");
+      throw new RangeError("busyTimeoutMs must be an integer from 0 to 2147483647");
     }
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path, { timeout: busyTimeoutMs });
@@ -417,10 +417,10 @@ export class SqliteStore implements AgentStore {
 
   insertAcceptedInput(row: AcceptedInputRow): void {
     checkInputState(row);
-    if (!/^sha256-v1:[a-f0-9]{64}$/.test(row.inputDigest)) throw new Error("输入摘要版本或内容损坏");
+    if (!/^sha256-v1:[a-f0-9]{64}$/.test(row.inputDigest)) throw new Error("Invalid input digest version or content");
     const message = this.messagesByIds(row.conversation, [row.messageId])[0];
     if (!message || message.kind !== "user" || message.origin?.by !== "user" || message.origin.event !== row.id
-      || message.createdAt !== row.acceptedAt) throw new Error("接纳输入与用户消息不一致");
+      || message.createdAt !== row.acceptedAt) throw new Error("The accepted input does not match the user message");
     this.db.prepare(`INSERT INTO accepted_inputs (conversation_id, input_id, message_id, accepted_at, source, turn_kind,
       input_digest, last_event_id, state, failure_reason, tool_pipeline_started) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(row.conversation, row.id, row.messageId, row.acceptedAt, row.source, row.turnKind, row.inputDigest,
@@ -432,12 +432,12 @@ export class SqliteStore implements AgentStore {
     const result = this.db.prepare(`UPDATE accepted_inputs SET last_event_id = ?, state = ?, failure_reason = ?,
       tool_pipeline_started = ? WHERE conversation_id = ? AND input_id = ?`)
       .run(state.lastEventId, state.state, state.failureReason ?? null, Number(state.toolPipelineStarted), conversation, id);
-    if (result.changes !== 1) throw new Error("已接纳输入不存在");
+    if (result.changes !== 1) throw new Error("Accepted input not found");
   }
 
   updateMessagePayload(conversation: string, id: number, payload: string): void {
     const result = this.db.prepare("UPDATE messages SET payload = ? WHERE conversation_id = ? AND id = ?").run(payload, conversation, id);
-    if (result.changes !== 1) throw new Error("待更新的用户消息不存在");
+    if (result.changes !== 1) throw new Error("User message to update not found");
   }
 
   deleteMessages(conversation: string, ids?: readonly number[]): void {
@@ -477,7 +477,7 @@ export class SqliteStore implements AgentStore {
   writeKv(space: KvSpace, at: KvAddress, value: string, now: number): void {
     const { params } = this.address(space, at);
     if (space === "session" && !this.hasConversation(at.conversation as string)) {
-      throw new Error(`会话不存在：${at.conversation}`);
+      throw new Error(`Conversation not found: ${at.conversation}`);
     }
     const columns = space === "session" ? "owner, key, conversation_id" : "owner, key";
     this.db.prepare(`
@@ -589,8 +589,8 @@ export class SqliteStore implements AgentStore {
 
   /** Request a WAL checkpoint. The default mode is PASSIVE. */
   checkpoint(mode: typeof CHECKPOINT_MODES[number] = "PASSIVE"): CheckpointResult {
-    if (!this.db.open) throw new Error("SqliteStore 已关闭，不能执行 checkpoint");
-    if (!CHECKPOINT_MODES.includes(mode)) throw new TypeError(`checkpoint 模式必须是 ${CHECKPOINT_MODES.join(" / ")}`);
+    if (!this.db.open) throw new Error("SqliteStore is closed and cannot run checkpoint");
+    if (!CHECKPOINT_MODES.includes(mode)) throw new TypeError(`Invalid checkpoint mode. Expected ${CHECKPOINT_MODES.join(" / ")}`);
     const [result] = this.db.pragma(`wal_checkpoint(${mode})`) as [CheckpointResult];
     return result;
   }
@@ -604,18 +604,18 @@ export class SqliteStore implements AgentStore {
   }
 
   private async backupToFile(destinationPath: string): Promise<void> {
-    if (!this.db.open) throw new Error("SqliteStore 已关闭，不能执行 backup");
+    if (!this.db.open) throw new Error("SqliteStore is closed and cannot run backup");
     const destination = typeof destinationPath === "string" ? destinationPath.trim() : "";
     if (!destination || destination.includes("\0")) {
-      throw new TypeError("backup 需要有效的目标文件路径");
+      throw new TypeError("Backup requires a valid destination file path");
     }
     if (this.fileConnection && existsSync(destination) && fileId(destination) === this.fileConnection.fileId) {
-      throw new Error("backup 目标不能与源数据库是同一文件");
+      throw new Error("Backup destination and source database cannot be the same file");
     }
     try {
       await this.db.backup(destination);
     } catch (error) {
-      if (!this.db.open) throw new Error("SqliteStore 已关闭，backup 已中断", { cause: error });
+      if (!this.db.open) throw new Error("SqliteStore is closed. The backup was interrupted", { cause: error });
       throw error;
     }
   }
@@ -631,7 +631,7 @@ export class SqliteStore implements AgentStore {
 
   private address(space: KvSpace, at: KvAddress): { where: string; params: SqlValue[] } {
     if (space !== "session") return { where: "owner = ? AND key = ?", params: [at.owner, at.key] };
-    if (at.conversation === undefined) throw new Error(`session 键 ${at.owner}.${at.key} 缺少会话`);
+    if (at.conversation === undefined) throw new Error(`Session key ${at.owner}.${at.key} requires a conversation`);
     return { where: "owner = ? AND key = ? AND conversation_id = ?", params: [at.owner, at.key, at.conversation] };
   }
 }

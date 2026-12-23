@@ -14,10 +14,10 @@ export function isSwitchLevel(value: unknown): value is SwitchLevel {
 export function checkSwitch(mechanism: Mechanism<unknown>): void {
   const declared: unknown = mechanism.switch;
   if (declared === undefined) return;
-  const where = `机制 ${mechanism.id} 的 switch`;
-  if (!isRecord(declared)) throw new Error(`${where} 必须是对象`);
-  if (typeof declared.default !== "boolean") throw new Error(`${where}.default 必须是布尔`);
-  if (!isSwitchLevel(declared.level)) throw new Error(`${where}.level 必须是 green / yellow / red`);
+  const where = `Mechanism ${mechanism.id} switch`;
+  if (!isRecord(declared)) throw new Error(`${where} must be an object`);
+  if (typeof declared.default !== "boolean") throw new Error(`${where}.default must be a boolean`);
+  if (!isSwitchLevel(declared.level)) throw new Error(`${where}.level must be green, yellow or red`);
 }
 
 // 一回合用的那一份：入口读一次，整回合不变。
@@ -55,7 +55,7 @@ export class Switches {
   }
 
   set(target: SwitchTarget, on: boolean, options?: { confirmed?: boolean }): SwitchResult {
-    if (typeof on !== "boolean") throw new Error("开关的值必须是布尔");
+    if (typeof on !== "boolean") throw new Error("Switch value must be a boolean");
     return this.change(target, options, entries => { entries[this.key(target)] = on; });
   }
 
@@ -84,20 +84,20 @@ export class Switches {
   }
 
   private check(target: unknown): void {
-    if (!isRecord(target)) throw new Error("开关目标必须是 { mechanism } 或 { slot }");
+    if (!isRecord(target)) throw new Error("Switch target must be { mechanism } or { slot }");
     const keys = Object.keys(target);
     if (keys.length === 1 && typeof target.mechanism === "string") {
       const mechanism = this.mechanisms.find(item => item.id === target.mechanism);
-      if (!mechanism) throw new Error(`机制没有装配：${target.mechanism}`);
-      if (!mechanism.switch) throw new Error(`机制 ${target.mechanism} 没有运行开关`);
+      if (!mechanism) throw new Error(`Mechanism is not mounted: ${target.mechanism}`);
+      if (!mechanism.switch) throw new Error(`Mechanism ${target.mechanism} has no runtime switch`);
       return;
     }
     if (keys.length === 1 && typeof target.slot === "string") {
-      if (target.slot === "recap") throw new Error("核的槽 recap 没有开关：不要摘要就不在清单里写 compress");
-      if (!this.slots.some(item => item.id === target.slot)) throw new Error(`槽未登记：${target.slot}`);
+      if (target.slot === "recap") throw new Error("The recap slot has no switch. Omit compress from the manifest to disable summaries");
+      if (!this.slots.some(item => item.id === target.slot)) throw new Error(`Unregistered slot: ${target.slot}`);
       return;
     }
-    throw new Error("开关目标必须是 { mechanism } 或 { slot }");
+    throw new Error("Switch target must be { mechanism } or { slot }");
   }
 
   // 库里的值不合法（手改了库）就按没设过；卸掉的机制、改名的槽留着不删，装回来照旧生效。

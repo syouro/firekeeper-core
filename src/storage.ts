@@ -14,26 +14,26 @@ export function checkStorage(mechanisms: Mechanism<unknown>[], store: AgentStore
   const kernel = new Set(store.kernelTables.map(fold));
   const tableOwners = new Map<string, string>();
   for (const mechanism of mechanisms) {
-    if (mechanism.id === RESERVED_OWNER) throw new Error(`机制 id 不能是 ${RESERVED_OWNER}，它保留给核`);
+    if (mechanism.id === RESERVED_OWNER) throw new Error(`Mechanism id ${RESERVED_OWNER} is reserved for the kernel`);
     const { tables = [], migrations = [], keys = {} } = mechanism.storage;
     for (const table of tables) {
       const name = fold(table);
-      if (!name.trim()) throw new Error(`机制 ${mechanism.id} 声明了空表名`);
-      if (name.startsWith("sqlite_")) throw new Error(`机制 ${mechanism.id} 的表名不能以 sqlite_ 开头：${table}`);
-      if (kernel.has(name)) throw new Error(`机制 ${mechanism.id} 的表 ${table} 和核的表重名`);
+      if (!name.trim()) throw new Error(`Mechanism ${mechanism.id} declared an empty table name`);
+      if (name.startsWith("sqlite_")) throw new Error(`Mechanism ${mechanism.id} table names cannot start with sqlite_: ${table}`);
+      if (kernel.has(name)) throw new Error(`Mechanism ${mechanism.id} table ${table} conflicts with a kernel table`);
       const other = tableOwners.get(name);
-      if (other) throw new Error(`表名重复：${table}（机制 ${other} 与 ${mechanism.id}）`);
+      if (other) throw new Error(`Duplicate table name: ${table} (mechanisms ${other} and ${mechanism.id})`);
       tableOwners.set(name, mechanism.id);
     }
     const ids = new Set<string>();
     for (const migration of migrations) {
-      if (!migration.id.trim()) throw new Error(`机制 ${mechanism.id} 有迁移没有 id`);
-      if (ids.has(migration.id)) throw new Error(`机制 ${mechanism.id} 的迁移 id 重复：${migration.id}`);
+      if (!migration.id.trim()) throw new Error(`Mechanism ${mechanism.id} has a migration without an id`);
+      if (ids.has(migration.id)) throw new Error(`Mechanism ${mechanism.id} has a duplicate migration id: ${migration.id}`);
       ids.add(migration.id);
     }
     for (const [key, declaration] of Object.entries(keys)) {
-      if (!key.trim()) throw new Error(`机制 ${mechanism.id} 声明了空 KV 键名`);
-      if (declaration.category === "secret" && declaration.scope !== "agent") throw new Error(`机制 ${mechanism.id} 的 secret 键 ${key} 只能是 agent 粒度`);
+      if (!key.trim()) throw new Error(`Mechanism ${mechanism.id} declared an empty KV key`);
+      if (declaration.category === "secret" && declaration.scope !== "agent") throw new Error(`Mechanism ${mechanism.id} secret key ${key} must use agent scope`);
     }
   }
 }
@@ -58,10 +58,10 @@ export function runMigrations(mechanisms: Mechanism<unknown>[], store: AgentStor
     const applied = store.appliedMigrations(mechanism.id);
     const declaredIds = declared.map(migration => migration.id);
     const unknown = applied.find(id => !declaredIds.includes(id));
-    if (unknown !== undefined) throw new Error(`机制 ${mechanism.id} 的迁移 ${unknown} 已在库里执行过，但声明里没有：库可能比代码新，或迁移被删除、改名`);
+    if (unknown !== undefined) throw new Error(`Mechanism ${mechanism.id} migration ${unknown} was applied but is no longer declared. The database may be newer, or the migration may have been removed or renamed`);
     const done = new Set(applied);
     const prefix = declaredIds.slice(0, applied.length);
-    if (prefix.some(id => !done.has(id))) throw new Error(`机制 ${mechanism.id} 的迁移只能在末尾追加：${prefix.filter(id => !done.has(id)).join("、")} 排在已执行的迁移前面`);
+    if (prefix.some(id => !done.has(id))) throw new Error(`Mechanism ${mechanism.id} migrations are append-only. ${prefix.filter(id => !done.has(id)).join(", ")} precedes an applied migration`);
 
     const owned = new Set((mechanism.storage.tables ?? []).map(fold));
     for (const migration of declared.slice(applied.length)) {
@@ -70,11 +70,11 @@ export function runMigrations(mechanisms: Mechanism<unknown>[], store: AgentStor
           const before = store.schemaObjects();
           migration.up(store.sql);
           const outside = changedTables(before, store.schemaObjects()).filter(table => !owned.has(fold(table)));
-          if (outside.length) throw new Error(`动了不属于它的表 ${outside.join("、")}（新建的表要先在 storage.tables 里声明）`);
+          if (outside.length) throw new Error(`Modified an unowned table: ${outside.join(", ")} (declare new tables in storage.tables first)`);
           store.recordMigration(mechanism.id, migration.id);
         });
       } catch (error) {
-        throw new Error(`机制 ${mechanism.id} 迁移 ${migration.id} 失败：${message(error)}`);
+        throw new Error(`Mechanism ${mechanism.id} migration ${migration.id} failed: ${message(error)}`);
       }
     }
   }
@@ -83,8 +83,8 @@ export function runMigrations(mechanisms: Mechanism<unknown>[], store: AgentStor
 function encode(owner: string, key: string, value: unknown): string {
   let text: string | undefined;
   try { text = JSON.stringify(value); }
-  catch (error) { throw new Error(`KV 值无法编码成 JSON：${owner}.${key}（${message(error)}）`); }
-  if (typeof text !== "string") throw new Error(`KV 值无法编码成 JSON：${owner}.${key}`);
+  catch (error) { throw new Error(`Cannot encode KV value as JSON: ${owner}.${key} (${message(error)})`); }
+  if (typeof text !== "string") throw new Error(`Cannot encode KV value as JSON: ${owner}.${key}`);
   return text;
 }
 
@@ -94,18 +94,18 @@ export function storageHandle(mechanism: Mechanism<unknown>, store: AgentStore, 
   const keys = mechanism.storage.keys ?? {};
   const declared = (key: string): KvKeyDeclaration => {
     const declaration = Object.hasOwn(keys, key) ? keys[key] : undefined;
-    if (!declaration) throw new Error(`机制 ${owner} 没有声明 KV 键：${key}`);
+    if (!declaration) throw new Error(`Mechanism ${owner} did not declare KV key: ${key}`);
     return declaration;
   };
   const general = (key: string, conversation: string | undefined) => {
     const declaration = declared(key);
-    if (declaration.category === "secret") throw new Error(`${owner}.${key} 是 secret 键，请用 storage.secrets`);
-    if (declaration.scope === "agent" && conversation !== undefined) throw new Error(`${owner}.${key} 是 agent 键，不带会话`);
-    if (declaration.scope === "session" && conversation === undefined) throw new Error(`${owner}.${key} 是 session 键，需要会话`);
+    if (declaration.category === "secret") throw new Error(`${owner}.${key} is a secret key. Use storage.secrets`);
+    if (declaration.scope === "agent" && conversation !== undefined) throw new Error(`${owner}.${key} is an agent key and cannot take a conversation`);
+    if (declaration.scope === "session" && conversation === undefined) throw new Error(`${owner}.${key} is a session key and requires a conversation`);
     return { space: declaration.scope, at: { owner, key, conversation } } as const;
   };
   const secret = (key: string) => {
-    if (declared(key).category !== "secret") throw new Error(`${owner}.${key} 不是 secret 键，请用 storage.kv`);
+    if (declared(key).category !== "secret") throw new Error(`${owner}.${key} is not a secret key. Use storage.kv`);
     return { owner, key };
   };
 
@@ -115,7 +115,7 @@ export function storageHandle(mechanism: Mechanism<unknown>, store: AgentStore, 
       const text = store.readKv(space, at);
       if (text === undefined) return undefined;
       try { return JSON.parse(text) as unknown; }
-      catch (error) { throw new Error(`KV 值损坏：${owner}.${key}（${message(error)}）`); }
+      catch (error) { throw new Error(`Corrupt KV value: ${owner}.${key} (${message(error)})`); }
     },
     set(key, value, conversation) {
       const { space, at } = general(key, conversation);
@@ -127,14 +127,14 @@ export function storageHandle(mechanism: Mechanism<unknown>, store: AgentStore, 
     },
     conversations(key) {
       const declaration = declared(key);
-      if (declaration.category === "secret" || declaration.scope !== "session") throw new Error(`${owner}.${key} 不是 session 键`);
+      if (declaration.category === "secret" || declaration.scope !== "session") throw new Error(`${owner}.${key} is not a session key`);
       return store.kvConversations(owner, key);
     },
   };
   const secrets: SecretHandle = {
     get: key => store.readKv("secret", secret(key)),
     set(key, value) {
-      if (typeof value !== "string") throw new Error(`secret 值必须是字符串：${owner}.${key}`);
+      if (typeof value !== "string") throw new Error(`Secret value must be a string: ${owner}.${key}`);
       store.writeKv("secret", secret(key), value, clock.now());
     },
     delete: key => store.deleteKv("secret", secret(key)),

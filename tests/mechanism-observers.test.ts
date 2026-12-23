@@ -238,8 +238,8 @@ it("装配拒绝错误的观察种类、过滤条件和 gateOrder", () => {
     gateOrder,
   });
   expect(check({ at: "onDelivered", turnKinds: ["chat"] })).toThrow(/turnKinds/);
-  expect(check({ at: "onModelError", turnKinds: ["unknown"] })).toThrow(/未登记/);
-  expect(check({ at: "onModelAttempt", turnKinds: [] })).toThrow(/不能为空/);
+  expect(check({ at: "onModelError", turnKinds: ["unknown"] })).toThrow(/unregistered turn kind/);
+  expect(check({ at: "onModelAttempt", turnKinds: [] })).toThrow(/must not be empty/);
   expect(check({ at: "onModelError", kind: "gate" })).toThrow(/observe/);
   expect(check({ at: "onModelAttempt" }, ["meter.watch"])).toThrow(/gateOrder/);
 });

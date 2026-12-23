@@ -56,7 +56,7 @@ describe("defaultHeaders", () => {
 
   it.each(["Authorization", "aUtHoRiZaTiOn", "X-GooG-API-Key", "x-goog-api-key"])("拒绝覆盖 %s", name => {
     expect(() => new OpenAICompatibleModel({ ...options, defaultHeaders: { [name]: "secret" } }))
-      .toThrow(/^defaultHeaders 不能覆盖认证头 [\w-]+$/);
+      .toThrow(/^defaultHeaders cannot override authentication header [\w-]+$/);
   });
 
   it("构造时拒绝非法名称、控制字符及非字符串值，错误不带原值", () => {
@@ -192,6 +192,6 @@ describe("协议适配", () => {
 
   it("截断的工具参数不会被当成成功回合", async () => {
     mockStream([{ tool_calls: [{ index: 0, id: "cut", function: { name: "add", arguments: '{"a":' } }] }], "length");
-    await expect(collect(new DeepSeekModel({ apiKey: "synthetic-key", model: "deepseek-flash" }))).rejects.toThrow("模型响应未完成");
+    await expect(collect(new DeepSeekModel({ apiKey: "synthetic-key", model: "deepseek-flash" }))).rejects.toThrow("Incomplete model response");
   });
 });
