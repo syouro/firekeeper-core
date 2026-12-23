@@ -52,6 +52,33 @@ dependency also disables mechanisms that need it. A turn uses its initial
 switch snapshot. Timer scheduling is refreshed when a switch changes.
 Disabling a mechanism does not revoke references already handed to the host.
 
+### Sharing a dependency
+
+Here the consumer captures a typed dependency while mounting. Both objects
+must appear in the manifest, in dependency order.
+
+```ts
+import { createAgent, defineMechanism, type AgentPlugs } from "firekeeper-core";
+
+const units = defineMechanism({
+  id: "units",
+  mount: () => ({ exports: { format: (n: number) => n + " ms" } }),
+});
+const latency = defineMechanism({
+  id: "latency", needs: [units],
+  mount(ctx) {
+    const formatter = ctx.use(units);
+    return { exports: { label: (ms: number) => "Latency " + formatter.format(ms) } };
+  },
+});
+
+export async function label(plugs: AgentPlugs) {
+  const agent = createAgent({ mechanisms: [units, latency] }, plugs);
+  try { return agent.use(latency).label(25); }
+  finally { await agent.close(); }
+}
+```
+
 ### Storage and prompts
 
 | Declaration | Access from `mount(ctx)` or its closures |
@@ -93,6 +120,21 @@ const promptOverrides = { ...PROMPTS_EN, ...custom, "trial.claim": "Claim a tria
 
 Pass `promptOverrides` in the plugs for the trial example. Without the trial
 mechanism, omit `"trial.claim"` to avoid an unregistered-key error.
+
+### One active agent per database
+
+Run **one active agent instance per SQLite database**, even within a single
+process. Conversation queues and running timer sets belong to each instance.
+Two agents can read the same due timer before either finishes it, or start
+turns from the same history. SQLite transactions and WAL coordinate database
+access. They provide no turn lock or timer ownership across agents.
+
+If the native binding is missing after installation, check Node compatibility,
+`npm config get ignore-scripts` and the install log. On npm versions with
+[install-script approvals](https://docs.npmjs.com/cli/commands/npm-install-scripts/),
+check `npm install-scripts ls`. Review the pinned driver before approving
+`better-sqlite3` in the project, then run `npm rebuild better-sqlite3`.
+Keep unrelated dependency scripts subject to the project's policy.
 
 ### SQLite maintenance
 
@@ -170,6 +212,69 @@ Attempts share the policy and port snapshot. Each tool continuation takes
 a fresh snapshot. Fallback still requires a retryable failure before output
 starts and enough remaining wait budget.
 
+### Adapters and conversation headers
+
+| Adapter | Outgoing reasoning and options |
+| --- | --- |
+| `OpenAICompatibleModel` | Chat Completions without replaying `reasoning_content`. Use `geminiVertex` for the Vertex dialect. |
+| `DeepSeekModel` | With thinking enabled (default), sends `thinking` and `reasoning_effort` (default `high`). Replays available assistant reasoning when the request offers tools. With thinking disabled, sends `thinking: { type: "disabled" }` and omits effort and reasoning replay. |
+
+Check that a gateway accepts those fields. Leave `stripPriorTurnReasoning`
+off when the endpoint expects full reasoning history.
+
+`ModelPort.stream` has no conversation id. Select a port with the right
+headers before streaming. This example builds the primary and backup per
+conversation, uses the primary for compression and releases both on removal.
+Supply a trusted mapping to opaque routing values. Rotate cached ports if
+credentials or routing values change.
+
+```ts
+import { createAgent, defineMechanism, type AgentPlugs } from "firekeeper-core";
+import { OpenAICompatibleModel } from "firekeeper-core/adapters/openai";
+
+export function routedAgent(
+  ports: Pick<AgentPlugs, "clock" | "store">,
+  apiKey: string, model: string, backupModel: string,
+  routeFor: (conversation: string) => string,
+) {
+  const cache = new Map<string, { primary: OpenAICompatibleModel, backup: OpenAICompatibleModel }>();
+  function portsFor(id: string) {
+    let pair = cache.get(id);
+    if (!pair) {
+      const defaultHeaders = { "x-session-id": routeFor(id) };
+      pair = {
+        primary: new OpenAICompatibleModel({ apiKey, model, defaultHeaders }),
+        backup: new OpenAICompatibleModel({ apiKey, model: backupModel, defaultHeaders }),
+      };
+      cache.set(id, pair);
+    }
+    return pair;
+  }
+  const cleanup = defineMechanism({
+    id: "routing",
+    mount: () => ({
+      afterConversationRemove(id) { cache.delete(id); },
+      onClose() { cache.clear(); },
+    }),
+  });
+  return createAgent({
+    mechanisms: [cleanup], turnKinds: { chat: { layout: { system: ["recap"] } } },
+    compress: { thresholdTokens: 72000 },
+    modelRetry: { primaryAttempts: 1, fallbackAttempts: 1 },
+  }, {
+    ...ports, model: new OpenAICompatibleModel({ apiKey, model }),
+    selectTurnModel: input => portsFor(input.conversation).primary,
+    selectFallbackModel: input => portsFor(input.conversation).backup,
+    selectCompressionModel: input => portsFor(input.conversation).primary,
+  });
+}
+```
+
+Returning a port from `selectTurnModel` excludes `fallbackModel`. Returning
+`undefined` leaves the default primary in place. Dynamic fallback still needs
+a user inline turn, `allowDynamicFallback` and a policy allowing a backup.
+Compression uses its own selector. See [Model fallback](#model-fallback).
+
 ## Tools and approvals
 
 A tool's `turnKinds` lists where it is available by default. An empty list
@@ -184,6 +289,55 @@ explicit `grants` to `agent.tools.run`. These grants can only narrow the
 turn's available tools. For an action-based tool, list the allowed actions
 in the external grant. Direct calls run tool gates and observers without
 a model request or a `beforeTurn` gate. They have no interactive confirmer.
+
+### Validate arguments and handle failures
+
+Calls in a batch run serially in model order. Malformed JSON flagged by the
+adapter and an invalid initial `action` consume no allowance. The kernel
+counts a call toward `limit` before running gates. A block, an invalid action
+introduced by a gate, failed confirmation (including denial or timeout),
+an exception or `isError` all consume a call. Calls skipped after denial
+never enter the counter.
+
+`parameters` describes the schema to the model. The kernel checks the call
+envelope and action access but does not validate arbitrary arguments against
+that schema. Put validation last among applicable `aroundTool` gates in
+`gateOrder` so it sees all rewrites. Return `isError: true` with a useful next
+step for a recoverable problem. Throw unexpected errors as usual.
+
+```ts
+import type { HookDeclaration } from "firekeeper-core";
+
+export const validate: HookDeclaration = {
+  id: "catalog.validate", at: "aroundTool", kind: "gate", turnKinds: ["chat"],
+  async run({ call, next }) {
+    if (call.name !== "lookup") return next();
+    const args = call.args;
+    if (!args || typeof args !== "object" || Array.isArray(args) ||
+        !("sku" in args) || typeof args.sku !== "string" || !args.sku.trim() ||
+        Object.keys(args).some(key => key !== "sku")) {
+      return { isError: true, content: "Supply just one nonempty sku string." };
+    }
+    const result = await next();
+    if (!result.isError || typeof result.content !== "string") return result;
+    const content = result.content.replace(/Bearer\s+[^\s,]+/gi, "Bearer [redacted]");
+    return { ...result, content };
+  },
+};
+```
+
+Return this gate in the `catalog` mechanism's `hooks` and include
+`"catalog.validate"` in `gateOrder`. This example masks a known token pattern
+in failed text results while preserving business guidance. Extend the rules
+to sensitive fields and text blocks your tools actually return. An outer
+gate can also filter failures returned by inner gates. Throwing from a gate
+fails the turn.
+
+A thrown `tool.confirm` or rejected `tool.execute` produces a failed receipt
+with the exception message. Unless the signal is aborted, `onHookError`
+receives the original value once with `at: "tool"` and `hook` set to the
+tool name. A returned `isError` does not trigger it. Treat raw exceptions as
+sensitive even when a gate filters the receipt.
 
 ### Confirmation sequence
 
@@ -214,6 +368,93 @@ cannot resolve a pending Promise. If you keep an approval inbox, mark stale
 requests interrupted on startup and ask again after checking for side effects.
 Re-dispatching an event can repeat work. A retry of an accepted input is
 blocked once its tool pipeline has started, even during confirmation.
+
+Only `"deny"` withdraws the remaining tools. A timeout leaves the others
+available. If a turn depends on a tool to stay silent, denial removes that
+option and the model must normally answer in text.
+
+An external operation may succeed just before a crash prevents recording
+its receipt. `onSpokeCommit` protects synchronous writes in the same database
+transaction as a spoken reply. It cannot roll back an API call. Use a stable
+business idempotency key such as a payment order id and reconcile uncertain
+results before repeating them. `ToolContext` has no call id. An
+`acceptedInput` reference can contribute to the key when available, but
+background and auxiliary calls can lack it.
+
+## Images and previews
+
+Use raw base64 without a data URL prefix. Validation checks alphabet,
+padding and length without decoding the image. Import these limits from
+`firekeeper-core`. Providers can impose tighter limits.
+
+| Export | Limit |
+| --- | --- |
+| `IMAGE_MEDIA_TYPES` | Snapshot of `image/png`, `image/jpeg` and `image/webp`. Mutating it cannot change validation. |
+| `MAX_USER_IMAGES` | 4 images per user attachment list |
+| `MAX_TOOL_IMAGES` | First 4 image positions per tool `content`, counting invalid positions |
+| `MAX_IMAGE_BASE64` | 10,485,760 base64 characters per image |
+| `MAX_TURN_BASE64` | 20,971,520 base64 characters across new user and tool images in a turn |
+
+Invalid user attachments reject the input before a model call. In ordinary
+tool `content`, invalid or oversized image blocks become `invalid` or
+`too-large` placeholders without image data. Once ordinary images overflow
+the turn budget, subsequent ordinary images are withheld. A malformed
+non-image block can still fail the turn. Tool messages carry text to the
+model. A user message after each tool batch carries the images.
+
+In a `tool_result` event, `images` counts validated **content** images and
+`droppedImages` counts validation losses. Six valid small images produce
+`images: 4, droppedImages: 2`. All rejected yields `images: 0` and a positive
+drop count. Zero drops are omitted. Text-only receipts omit both fields.
+With `includeToolStart`, `displayParts` keeps a `null` at each original image
+position. A validated image still counts when the next port lacks vision.
+
+For a `spoke` or `silent` outcome, `images.unsent` lists images absent from
+every successful request this turn. Check `source`, `toolCallId` when present,
+the one-based `index` in the original image sequence and `reason`. A failed
+vision attempt followed by successful text fallback can yield `no-vision`.
+A later request dropping an already delivered image does not undo delivery.
+
+### Choosing a tool image channel
+
+- Use `content: [textBlock, imageBlock]` for an ordinary receipt. Inline
+  history retains the blocks. Later requests apply the history policy and
+  any offload rules. `ToolResult.keep: true` preserves ordinary content
+  across turns. Images marked unsent remain placeholders unless restored
+  by an applicable policy.
+- Use `{ content: "Saved", currentTurnImages: [imageBlock] }` for previews.
+  Only a successful receipt normalized to a string accepts previews.
+  Plain text arrays without notes normalize to a string. An image, a text
+  block with `note`, `isError` or a terminating result suppresses previews.
+  Outside inline turns, previews require `toolImageBatch: "images-only"`.
+  Ignored previews contribute no counts. Gates and observers see the receipt
+  without preview data.
+- Previews have the same per-image size limit and no four-image cap.
+  Each request tries them in order with the remaining budget, skipping a
+  large image if a later smaller one fits. Ordinary images take priority.
+  Rejected previews keep their original indices in `unsent`. They never
+  create invalid placeholders in history.
+- Inline preview retention requires the **injected argument** `keep: true`.
+  Enable `offload: {}`, leave `disableKeepParameter` unset and avoid a
+  tool-defined `keep` property. `ToolResult.keep` alone has no effect on
+  previews. Storage separately fits only requested previews into the
+  remaining budget. A retained preview missed by a text model can still
+  reach a future vision model. Its `no-vision` status is outcome-only.
+
+Set these options under `manifest.images`. Set the adapter's `vision: true`
+only for a port that accepts images. A probe does not change that setting.
+
+| ImagePolicy option | Default | Purpose |
+| --- | --- | --- |
+| `user` | `"all"` | Use `"current-turn"` to omit earlier user images. |
+| `tool` | `"current-turn"` | Use `"all"` to project earlier ordinary tool images when available. |
+| `restoreUserNoVision` | `false` | Allow later vision requests to reuse retained user originals marked `no-vision`, subject to history policy. |
+| `toolImageBatch` | `"labeled"` | `"images-only"` removes bridge labels and enables non-inline previews. |
+| `allowGifToolPreview` | `false` | Allow `image/gif` only for previews without an injected retention request. |
+
+The host can also supply `readUserImageOffload` to replace older user
+images with references outside a recent user-turn window. Compression
+uses text placeholders for images.
 
 ## Hooks and order
 
@@ -296,6 +537,25 @@ offsets in `request.cacheBreaks`. The OpenAI-compatible adapter omits these
 offsets from the request body. Inspect `agent.context.ledger(conversation)`
 for the most recent in-memory assembly, including skipped slots.
 
+### Guidance shared across mechanisms
+
+Have each mechanism register a `snapshot` slot such as `search.guidance`
+whose provider returns static instructions. Put shared rules in a separate
+policy mechanism. Include all three slots in the relevant turn layout,
+for example `system: [{ group: "rules", slots: ["policy.rules", "search.guidance", "mail.guidance"] }]`.
+Registering an ordinary slot without placing it in the effective layout
+is valid. It contributes neither text nor a ledger row. With compression
+enabled, the required `recap` slot is checked separately.
+
+Changing group membership or toggling a mechanism can change the prompt
+prefix and reduce cache reuse. Providers may fail and be skipped.
+Enforce mandatory rules in a gate or confirmation check.
+
+Assembly awaits `provide(input)`. Forward `input.signal` to I/O, combine
+it with a short timeout or serve cached data refreshed in the background.
+Inspect `chars` in the ledger to find large slots. It measures UTF-16 code
+units. Use reported model usage for token accounting.
+
 ## Timers
 
 Register `timerHandlers` during mount. After assembly call `ctx.timers.set`
@@ -346,6 +606,9 @@ Stale and duplicate messages skip notification. A callback error goes to
 `onHookError` and leaves the write intact. Do not await work queued behind
 the current operation in the same conversation.
 
+A host `onDelivered` failure reports `at: "delivery"` with `hook: "onDelivered"`.
+A mechanism observer failure reports `at: "onDelivered"` with its hook id.
+
 For `deliver`, `record` and `delivery.post`, the kernel checks the following
 conditions in the write transaction.
 
@@ -357,3 +620,66 @@ conditions in the write transaction.
 - A failed guard returns `{ dropped: "stale" }`. Neither kind of drop
   invokes the callback. A successful write returns `{ messageId }` in the
   delivery receipt. External notification still depends on the host.
+
+### Silent turns
+
+Return `{ content: "", end: { kind: "silent" } }` from a tool's `execute`.
+The first end stops the batch. The entire terminating round, including
+earlier calls in that batch and their receipts, is omitted from history.
+Already completed side effects remain. Earlier rounds and the input remain
+for inline turns. An optional `end.record` can store a separate mechanism-owned
+row except on caller turns. Gates must preserve the same `end` reference.
+
+### Forks and mechanism state
+
+A fork copies the active summary, visible rows from its cutoff onward,
+cached slot snapshots, baselines and seen versions, and the latest
+conversation usage. The new timeline has independent row ids. Pending
+one-shot posts, the context ledger, historical summary revisions and
+delivery keys stay with the parent. Only when a summary exists does the
+kernel invoke synchronous `summaryLifecycle.fork` callbacks in the fork
+transaction. There is no automatic copy of session KV or mechanism tables.
+
+Choose which business state may follow the conversation. The mechanism
+below explicitly copies one session key after the fork succeeds.
+
+```ts
+import { createAgent, defineMechanism, type AgentPlugs } from "firekeeper-core";
+
+const mech = defineMechanism({
+  id: "draft",
+  storage: { keys: { title: { category: "state", scope: "session" } } },
+  mount({ storage: { kv } }) {
+    return { exports: {
+      copyState(from: string, to: string) {
+        const title = kv.get("title", from);
+        if (title !== undefined) kv.set("title", title, to);
+      },
+    } };
+  },
+});
+
+export async function branch(plugs: AgentPlugs, from: string) {
+  const agent = createAgent({ mechanisms: [mech] }, plugs);
+  try {
+    const fork = await agent.conversations.fork(from);
+    agent.use(mech).copyState(from, fork.id);
+    return fork;
+  } finally { await agent.close(); }
+}
+```
+
+Use the existing agent in a running application. The example assumes an
+existing parent in the supplied store and exclusive access. The copy is
+a separate operation. Coordinate concurrent changes and handle copy failure
+after the branch exists. Inside a tool use `ctx.fork()` to branch the current
+conversation through that call. Awaiting a host fork of the same conversation
+would queue behind the tool itself.
+
+### Compression boundaries
+
+Automatic compression keeps recent user turns and stops before the first
+`seen: false` row it would cross. The cutoff can move earlier to preserve
+a user input and its attached context as a group. If that leaves nothing
+eligible, compression waits. Check pending unseen rows when the history
+stays large despite crossing the token threshold.

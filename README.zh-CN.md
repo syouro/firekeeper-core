@@ -41,6 +41,11 @@ SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:
 npm install better-sqlite3@12.10.0
 ```
 
+如果找不到原生绑定，检查安装日志和 `npm config get ignore-scripts`。若当前 npm
+支持[安装脚本审批](https://docs.npmjs.com/cli/commands/npm-install-scripts/)，用
+`npm install-scripts ls` 核对，只在项目中批准可信驱动，再运行 `npm rebuild better-sqlite3`。
+**每个 SQLite 库只运行一个活跃的 agent 实例**。即使在同一进程，实例之间也没有会话队列或定时器互斥。
+
 使用 TypeScript 时，请安装 `@types/node`，在 `compilerOptions` 里加入
 `"types": ["node"]`，把 `module` 和 `moduleResolution` 都设为 `NodeNext`。
 
@@ -193,6 +198,41 @@ API 密钥的脱敏不受长度限制。
 
 SQLite 运维、装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)。
 
+### 组合机制
+
+在 `needs` 里声明依赖，在 `mount(ctx)` 中用 `ctx.use(dep)` 读取导出，见[完整示例](docs/mechanisms.md#sharing-a-dependency)。
+各机制可用 `snapshot` 槽提供静态指引，在 `layout.system` 同组排列，共用规则交给独立的策略机制。
+普通槽漏放进布局不会报错，也不会进入上下文或账本。硬约束用 gate 或确认执行。
+装配要等待 `provide`，应透传 `input.signal`，设置短超时或使用缓存。账本 `chars` 只反映文本长度，
+精确用量以模型返回为准。开关槽可能降低前缀缓存命中率。
+
+### 图片与预览
+
+在支持看图的适配器上声明 `vision: true`。PNG、JPEG 和 WebP 用纯 base64。
+每次用户输入和每条普通工具回执各限 4 张，每张最多 10,485,760 个字符，每回合最多
+20,971,520 个字符。非法附件会导致输入被拒，非法工具图会变成占位。
+可从 `firekeeper-core` 导入 `IMAGE_MEDIA_TYPES`、`MAX_USER_IMAGES`、`MAX_TOOL_IMAGES`、
+`MAX_IMAGE_BASE64` 和 `MAX_TURN_BASE64`。
+
+`tool_result.images` 只计正文中通过校验的图，`droppedImages` 只计校验损失。
+在 `spoke` 或 `silent` 结局里查 `outcome.images?.unsent` 可了解未送达的图，含预览。
+用户图默认按 `all`、工具图按 `current-turn` 投影。`currentTurnImages` 仅适用于校验后
+归一为纯字符串的成功回执，含图片或 `note` 的块数组会让预览被忽略。
+非 `inline` 回合需设 `toolImageBatch: "images-only"`。只有启用卸载并使用内核注入的
+`keep: true` 参数才能请求保留预览。`ToolResult.keep` 只管普通正文。
+详见[图片策略与示例](docs/mechanisms.md#images-and-previews)。
+
+### 工具调用
+
+同批调用串行执行。`parameters` 向模型描述参数，运行时请在最内层 `aroundTool` gate
+[校验最终参数](docs/mechanisms.md#validate-arguments-and-handle-failures)。
+非法 JSON 和进入 gate 前就无效的动作不计入 `limit`。gate 拦截或改坏动作、审批未过、
+抛错和 `isError` 都计次。预期失败请返回可操作的提示。`confirm` 或 `execute` 抛错时，
+除已取消外，`onHookError` 会收到 `at: "tool"`。在 `next()` 后按敏感模式处理失败回执，保留有用的业务提示。
+
+工具返回 `end: { kind: "silent" }` 会停止同批后续调用，触发沉默的整个工具轮不写入历史。
+只有 `"deny"` 会收回本回合剩余工具，此后无法再靠工具沉默。确认超时只跳过当前调用。
+
 ### 回合能力
 
 用 `turnKinds: { work: { allowSpokeCommit: true, allowDynamicFallback: true } }`
@@ -212,6 +252,9 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 未配选择器时，热读策略只能在允许动态备用的用户原路回复主请求（含工具续轮）中使用全局备用。
 辅助与压缩请求的去向见[备用模型路由表（英文）](docs/mechanisms.md#model-fallback)。
 
+[会话路由示例](docs/mechanisms.md#adapters-and-conversation-headers)展示如何为不同会话缓存带独立请求头的端口，
+用 `selectCompressionModel` 单独选择压缩模型，并在删除会话时清理缓存。
+
 ## 可靠性与用量统计
 
 每次分发都用新的事件 ID。同一会话的回合依次执行。流式文本可能不完整，
@@ -221,6 +264,10 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 `ToolConfirmer` 返回的 Promise 只存在于内存。收到取消信号时，确认器应返回
 `"interrupted"`。重启后仍挂起的审批应按中断处理。进程崩溃后，核无法补记决定或恢复等待。
 确认器抛错或返回的 Promise 被拒绝时，工具不会执行，原始异常只交给宿主的 `onHookError`。
+
+外部操作可能已成功，进程却在记账前崩溃。请用稳定业务键保证幂等。`ToolContext` 没有调用 ID，
+`acceptedInput` 也并非每次都有。`onSpokeCommit` 只保护同库事务写入。
+宿主投递回调报错时 `onHookError` 收到 `at: "delivery"`，机制观察者报错则为 `at: "onDelivered"`。
 
 统计用量时，在宿主或一个机制里用 `onModelAttempt` 记一次账。主请求、辅助请求和压缩请求都按
 `(requestId, attempt)` 尽力上报一次，覆盖重试、回退和失败。
@@ -238,6 +285,9 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 
 ### 端点兼容性
 
+`OpenAICompatibleModel` 不回传推理内容。`DeepSeekModel` 在开启思考并提供工具时回传推理内容，
+需确认网关兼容 `thinking` 和 `reasoning_effort`。
+
 下面三个选项默认都是 `false`。
 
 - `stripPriorTurnReasoning` 只在发出的副本上去掉最后一条用户消息之前的推理内容。
@@ -254,6 +304,10 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 `await agent.conversations.fork("demo")` 从已有会话分出新会话，
 复制当前摘要、可见消息和已缓存的槽基线。此后两条时间线各自演进。
 
+分叉也复制槽已见版本和最近用量。仅在有摘要时触发 `summaryLifecycle.fork`。
+会话 KV 与业务表要由机制显式复制。在工具内分叉当前会话请用 `ctx.fork()`，避免排队等待自身。
+详见[状态复制示例](docs/mechanisms.md#forks-and-mechanism-state)。
+
 | 清单设置 | 对过去回合工具结果的影响 |
 | --- | --- |
 | 省略 `offload` | 不卸载工具结果。 |
@@ -268,6 +322,8 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 并在每种回合的 `layout.system` 里放入 `"recap"`。下一次新回合开始时，
 只有上次输入用量严格超过阈值且存在可压缩的历史，才会触发自动压缩。
 它无法限制正在运行的工具循环。请控制单次工具返回的大小，为下一次请求留出空间。
+
+自动压缩的切点会停在 `seen: false` 行之前，并保持输入与附加上下文完整。
 
 默认摘要器会去掉首尾空白、拒绝空文本。最低长度取 `maxSummaryChars` 的 5%
 和上次摘要长度的三分之一中较大者，两者都向上取整。默认上限为 4,000，

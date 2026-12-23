@@ -41,6 +41,13 @@ The SQLite adapter requires the optional native driver, including for
 npm install better-sqlite3@12.10.0
 ```
 
+If the native binding is missing, check the install log and
+`npm config get ignore-scripts`. On npm versions with [script approvals](https://docs.npmjs.com/cli/commands/npm-install-scripts/),
+review `npm install-scripts ls`, approve the trusted driver in the project
+and run `npm rebuild better-sqlite3`. Use **one active agent per SQLite
+database**. Even in one process, separate agents share no turn queue or
+timer ownership.
+
 For TypeScript, install `@types/node`, include `"types": ["node"]` in
 `compilerOptions` and set `module` and `moduleResolution` to `NodeNext`.
 
@@ -198,6 +205,51 @@ passive WAL checkpoint. Await `store.backup(destinationPath)` before closing.
 See the [mechanism guide](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)
 for SQLite maintenance, registration, context, approvals, timers and delivery rules.
 
+### Composing mechanisms
+
+Register dependencies in `needs` and read their exports inside `mount(ctx)`
+with `ctx.use(dep)`. See the [dependency example](docs/mechanisms.md#sharing-a-dependency).
+Group static `snapshot` guidance slots in `layout.system` and give shared
+rules their own policy mechanism. An ordinary slot missing from the layout
+silently contributes no text or ledger row. Use gates or confirmation to
+enforce hard rules. Assembly awaits `provide`. Forward `input.signal` and
+use short timeouts or cached results. Ledger `chars` measures text size,
+not token usage. Changing enabled slots can reduce prefix cache hits.
+
+### Images and previews
+
+Declare `vision: true` on a capable adapter. PNG, JPEG and WebP use raw
+base64, with up to four user images per input or four ordinary tool images
+per receipt. Limits are 10,485,760 characters per image and 20,971,520
+per turn. Invalid attachments reject the input. Tool images can become
+placeholders. Import `IMAGE_MEDIA_TYPES`, `MAX_USER_IMAGES`, `MAX_TOOL_IMAGES`,
+`MAX_IMAGE_BASE64` and `MAX_TURN_BASE64` from `firekeeper-core`.
+
+`tool_result.images` counts validated content images. `droppedImages` counts
+validation losses. Check `outcome.images?.unsent` on spoken or silent turns
+for delivery, including previews. User history defaults to `all` and tool
+history to `current-turn`. Use `currentTurnImages` with a successful receipt
+that normalizes to plain text. Blocks with notes or images suppress previews.
+Non-inline turns require `toolImageBatch: "images-only"`. Only an injected
+`keep: true` argument with offload enabled requests preview retention.
+`ToolResult.keep` applies to ordinary content. See [image policies and
+examples](docs/mechanisms.md#images-and-previews).
+
+### Tool calls
+
+Same-batch calls run in order. The kernel exposes `parameters` to the model.
+[Validate effective arguments](docs/mechanisms.md#validate-arguments-and-handle-failures)
+in the innermost `aroundTool` gate. Malformed JSON and initially unavailable
+actions skip the `limit` counter. A gate block or invalid rewrite, failed
+approval, exception or `isError` consumes a call. Return actionable errors
+for expected failures. Thrown `confirm` or `execute` exceptions reach
+`onHookError` at `"tool"` unless cancelled. Mask sensitive patterns in failed
+receipts after `next()` while preserving useful guidance.
+
+Return `end: { kind: "silent" }` from a tool to stop the batch and omit that
+whole tool round from history. Only `"deny"` withdraws all remaining tools,
+including the option to stay silent through a tool. A timeout skips one call.
+
 ### Turn capabilities
 
 Set `turnKinds: { work: { allowSpokeCommit: true, allowDynamicFallback: true } }`
@@ -221,6 +273,10 @@ Without a selector, this policy can use the global backup only for eligible
 main requests, including tool continuations. See the
 [routing table](docs/mechanisms.md#model-fallback) for auxiliary and compression requests.
 
+[Conversation routing](docs/mechanisms.md#adapters-and-conversation-headers)
+shows how to cache ports with per-conversation headers, select a separate
+compression model with `selectCompressionModel` and clear the cache on removal.
+
 ## Reliability & accounting
 
 Use a fresh event ID per dispatch. Turns in one conversation run in order.
@@ -233,6 +289,12 @@ should resolve to `"interrupted"`. Treat approvals still pending at restart
 as interrupted. The kernel cannot resume them or record a decision after a crash.
 If the confirmer throws or rejects, the tool stays blocked. Only the host's
 `onHookError` receives the exception.
+
+A crash can follow an external side effect before the receipt commits.
+Use a stable business idempotency key. `ToolContext` has no call id and
+`acceptedInput` is optional. `onSpokeCommit` covers same-store writes only.
+Host delivery errors reach `onHookError` at `"delivery"` and mechanism
+observer errors at `"onDelivered"`.
 
 Count usage in one `onModelAttempt` host plug or mechanism observer. It reports
 once per `(requestId, attempt)` on a best-effort basis across main, auxiliary
@@ -253,6 +315,10 @@ budget counters synchronously. Only the host gets the raw model error.
 
 ### Endpoint compatibility
 
+`OpenAICompatibleModel` omits reasoning replay. `DeepSeekModel` replays
+reasoning when thinking is enabled and tools are offered. Check that the
+gateway accepts `thinking` and `reasoning_effort`.
+
 These options default to `false`.
 
 - `stripPriorTurnReasoning` removes reasoning before the last user message
@@ -270,6 +336,11 @@ These options default to `false`.
 `await agent.conversations.fork("demo")` branches from the existing summary,
 visible messages and cached slot baselines. Each timeline then evolves independently.
 
+Forks also copy seen slot versions and the latest usage. Only a fork with
+a summary triggers `summaryLifecycle.fork`. Copy session KV and business
+tables explicitly. Inside a tool use `ctx.fork()` for the current conversation
+to avoid waiting on its own queue. See the [state copy example](docs/mechanisms.md#forks-and-mechanism-state).
+
 | Manifest setting | Effect on prior tool results |
 | --- | --- |
 | Omit `offload` | Disable tool-result offloading. |
@@ -285,6 +356,9 @@ and include `layout: { system: ["recap"] }` on every turn kind. At the next
 fresh turn, automatic compression needs a previous input count strictly above
 the threshold and eligible older history. It cannot bound a running tool loop.
 Limit large tool results and leave room for the next request.
+
+Automatic compression stops before a `seen: false` row and keeps an input
+and its attached context together.
 
 The default summarizer trims whitespace and rejects empty text. Its minimum
 is the larger of 5% of `maxSummaryChars` and one third of the previous summary
