@@ -266,18 +266,23 @@ it("applies per-image and cumulative character limits to external tool results",
     .toEqual(["too-large", undefined, "too-large", "too-large"]);
 });
 
-it("uses the configured tool and character caps in auxiliary requests", async () => {
-  const feature = defineMechanism({
+function auxiliaryParent(beforeRun?: () => void) {
+  return defineMechanism({
     id: "parent", mount: () => ({
       prompts: [{ key: "parent.run", title: "Run", purpose: "Test", level: "green", default: "Run", placeholders: [] }],
       tools: [{ name: "parent", turnKinds: ["chat"], descriptionKey: "parent.run", parameters: {},
         async execute(_args, ctx) {
+          beforeRun?.();
           await ctx.runAuxiliary!({ tools: ["show"], confirmation: "unattended",
             messages: [{ role: "user", content: "inspect" }] });
           return { content: "ok" };
         } }],
     }),
   });
+}
+
+it("uses the configured tool and character caps in auxiliary requests", async () => {
+  const feature = auxiliaryParent();
   const s = setup([
     { content: [image("AAAAAAAAAAAA"), image(), image()] },
     { content: [image("BBBBBBBB")] },
@@ -318,4 +323,76 @@ it("stops retaining previews when later ordinary images exhaust the shared turn 
   expect(outcome).toMatchObject({ kind: "spoke", images: { unsent: [
     { source: "tool", toolCallId: "overflow", index: 2, reason: "too-large" },
   ] } });
+});
+
+it("holds one snapshot for ordinary images, previews, delivery and retention across tool rounds", async () => {
+  const big = image("BBBBBBBB");
+  let calls = 0;
+  const s = setup([], {
+    manifest: { offload: {} },
+    batches: [[call("ordinary")], [call("preview", true)], [], [call("next")]],
+    tool: { async execute() {
+      s.agent.images.configure({ maxToolImages: 1, maxImageBase64: 4, maxTurnBase64: 4 });
+      return ++calls === 2 ? { content: "preview", currentTurnImages: [big, image()] } : { content: [image(), image()] };
+    } },
+  });
+  s.agent.images.configure({ maxToolImages: 2, maxImageBase64: 8, maxTurnBase64: 16 });
+  const first = await s.send();
+  expect(first.receipts[0]).toMatchObject({ images: 2 });
+  expect(images(s.requests[2])).toEqual([image(), image(), big]);
+  expect(images(first.history)).toEqual([image(), image(), big]);
+  expect(first.outcome).toMatchObject({ kind: "spoke", images: { unsent: [
+    { toolCallId: "preview", index: 2, reason: "too-large" },
+  ] } });
+  const second = await s.send({ id: "next", conversation: "other" });
+  expect(second.receipts[0]).toMatchObject({ images: 1, droppedImages: 1 });
+});
+
+it("applies limits at external tool start even if the tool edits them", async () => {
+  const s = setup([], { tool: { async execute() {
+    s.agent.images.reset();
+    return { content: [image(), image()] };
+  } } });
+  s.agent.conversations.create("demo");
+  s.agent.images.configure({ maxToolImages: 1 });
+  const run = () => s.agent.tools.run({
+    conversation: "demo", turnKind: "chat", source: "test", grants: [{ tool: "show" }], call: { name: "show", args: {} },
+  });
+  const first = run();
+  const second = run();
+  expect((await first).content).toMatchObject([image(), { unsent: "too-large" }]);
+  expect((await second).content).toEqual([image(), image()]);
+});
+
+it("passes the parent turn snapshot to an auxiliary run started after a reset", async () => {
+  const s = setup([{ content: [image(), image()] }], {
+    batches: [[{ ...call("outer"), name: "parent" }], [call("inner")]],
+    manifest: { mechanisms: [auxiliaryParent(() => s.agent.images.reset())] },
+  });
+  s.agent.images.configure({ maxToolImages: 1 });
+  expect((await s.send()).outcome.kind).toBe("spoke");
+  expect(images(s.requests[2])).toEqual([image()]);
+  expect(s.agent.images.settings().maxToolImages).toBe(4);
+});
+
+it("snapshots limits before a manual compression hook starts its auxiliary request", async () => {
+  const s = setup([{ content: [image(), image()] }], {
+    batches: [[], [], [call("compress")]],
+    manifest: {
+      turnKinds: { chat: { layout: { system: ["recap"] } } },
+      compress: { automatic: false, thresholdTokens: 100, keepRecentTurns: 1 },
+    },
+    hooks: [{
+      id: "demo.compress", at: "onCompress", kind: "gate", stage: "main",
+      async run(ctx) {
+        s.agent.images.reset();
+        const result = await ctx.run({ turnKind: "chat", tools: ["show"], messages: [{ role: "user", content: "summarize" }] });
+        return { content: result.content };
+      },
+    }],
+  });
+  for (const id of ["one", "two"]) expect((await s.send({ id })).outcome.kind).toBe("spoke");
+  s.agent.images.configure({ maxToolImages: 1 });
+  expect((await s.agent.compress.now("demo")).ok).toBe(true);
+  expect(images(s.requests[3])).toEqual([image()]);
 });

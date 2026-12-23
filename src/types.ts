@@ -1236,20 +1236,24 @@ export interface AgentManifest {
   compress?: CompressConfig;
   /** IANA time zone. Defaults to UTC. */
   timezone?: string;
-  /** Project historical images by source. User images default to all and tool images to current-turn. */
+  /** Set image limit defaults and fixed projection and preview policies. */
   images?: ImagePolicy;
 }
 
-/** Rules for image limits, projection, history and preview formats. Limits must be positive safe integers. */
-export interface ImagePolicy {
+/** Effective image limits. All four values must be positive safe integers. */
+export interface ImageLimits {
   /** Positive safe integer limit per user attachment list. Defaults to MAX_USER_IMAGES (4). */
-  maxUserImages?: number;
+  maxUserImages: number;
   /** Positive safe integer limit on ordinary tool image positions per receipt. Defaults to MAX_TOOL_IMAGES (4). */
-  maxToolImages?: number;
+  maxToolImages: number;
   /** Base64 characters per image, including previews, measured before decoding. Defaults to MAX_IMAGE_BASE64 (10,485,760). */
-  maxImageBase64?: number;
+  maxImageBase64: number;
   /** Base64 characters per turn, measured before decoding. Must cover maxImageBase64. Defaults to MAX_TURN_BASE64 (20,971,520). */
-  maxTurnBase64?: number;
+  maxTurnBase64: number;
+}
+
+/** Optional image limits and rules for projection, history and preview formats. */
+export interface ImagePolicy extends Partial<ImageLimits> {
   /** User image history policy. Defaults to all. */
   user?: "all" | "current-turn";
   /** Tool image history policy. Defaults to current-turn. */
@@ -1594,6 +1598,15 @@ export interface Agent {
     ledger(conversation: string): ContextLedgerEntry | undefined;
     /** Invalidate affected snapshots between turns after a context change commits. */
     invalidateSlots(ids: readonly string[]): void;
+  };
+  /** Agent-wide limits. Each turn takes a snapshot when it starts running, after queueing. */
+  readonly images: {
+    /** Return a copy of the four current limits for display or preflight validation. */
+    settings(): ImageLimits;
+    /** Validate and persist the supplied overrides together. Return the complete effective limits. */
+    configure(patch: Partial<ImageLimits>): ImageLimits;
+    /** Restore one or all manifest defaults. An invalid resulting pair of size limits leaves settings unchanged. */
+    reset(field?: keyof ImageLimits): ImageLimits;
   };
   /**
    * Changes apply on the next turn. Without compression, settings returns undefined and configure and reset

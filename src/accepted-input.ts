@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { TurnError } from "./failure.js";
 import { checkUserParts } from "./images.js";
-import type { AcceptedInputRef, AcceptedInputRow, Agent, AgentStore, ImagePolicy, TimelineEntry, TurnEvent } from "./types.js";
+import type { AcceptedInputRef, AcceptedInputRow, Agent, AgentStore, ImageLimits, ImagePolicy, TimelineEntry, TurnEvent } from "./types.js";
 import type { Timeline } from "./timeline.js";
 
 // 引用由调用方从核或已保存的证据取得；这里只比对现读身份，不替代来源可信性或访问权限判断。
@@ -17,7 +17,7 @@ export function matchesAcceptedInput(
     && entry.origin?.by === "user" && entry.origin.event === reference.id;
 }
 
-/** Compute a retry digest with the same image limits as manifest.images. Limits do not enter the digest. */
+/** Compute a retry digest with agent.images.settings() for the current limits. Limits do not enter the digest. */
 export function inputDigest(input: TurnEvent["input"], limits?: ImagePolicy): string {
   const parts = input.attachments === undefined ? [] : checkUserParts(input.attachments, "Attachments", undefined, limits);
   const canonical = ["firekeeper.input.v1", input.text, parts.map(part => part.type === "text"
@@ -31,7 +31,7 @@ export function inputRef(row: AcceptedInputRow): AcceptedInputRef {
 
 function retryStatus(
   store: AgentStore, row: AcceptedInputRow, source: string, turnKind: string, timeline: Timeline,
-  policy: Required<ImagePolicy>,
+  policy: ImageLimits,
 ): ReturnType<Agent["inputRetryStatus"]> {
   if (row.source !== source || row.turnKind !== turnKind) return "retry_source_mismatch";
   if (row.toolPipelineStarted) return "retry_tool_started";
@@ -43,7 +43,7 @@ function retryStatus(
   if (lastUser?.id !== row.messageId || lastUser.kind !== "user" || lastUser.origin?.event !== row.id
     || tail.some(item => !timeline.appendReading(item.kind) || item.origin?.event !== row.id
       || item.origin.by !== "user" || item.origin.source !== row.source)) return "retry_not_latest";
-  // 重开后上限可能已收紧。已接纳图片可带内核写入的 no-vision，只复核大小和数量。
+  // 接纳后上限可能已收紧。已接纳图片可带内核写入的 no-vision，只复核大小和数量。
   if (Array.isArray(lastUser.message.content)) {
     let count = 0;
     let used = 0;
@@ -61,7 +61,7 @@ function retryStatus(
 
 export function readRetryStatus(
   store: AgentStore, timeline: Timeline, conversation: string, id: string, attemptId: string, source: string,
-  turnKind: string, policy: Required<ImagePolicy>,
+  turnKind: string, policy: ImageLimits,
 ): ReturnType<Agent["inputRetryStatus"]> {
   const row = store.acceptedInput(conversation, id);
   if (!row) return "retry_not_accepted";
@@ -71,7 +71,7 @@ export function readRetryStatus(
 
 export function retryInput(
   store: AgentStore, event: TurnEvent, retryOf: string, digest: string, timeline: Timeline,
-  policy: Required<ImagePolicy>,
+  policy: ImageLimits,
 ): AcceptedInputRow {
   const invalid = (message: string): never => { throw new TurnError("invalid", message); };
   if (typeof retryOf !== "string" || !retryOf.trim() || event.by !== "user" || event.reply.to !== "inline") invalid("retryOf requires a user input with an inline reply");

@@ -230,10 +230,18 @@ images become placeholders.
 | `maxImageBase64` | `MAX_IMAGE_BASE64` (10,485,760) | Base64 characters per image |
 | `maxTurnBase64` | `MAX_TURN_BASE64` (20,971,520) | Base64 characters across new images in a turn |
 
-Set positive safe integers. After defaults apply, `maxTurnBase64` must be
-at least `maxImageBase64`. For preflight, pass the same `limits` as
-`manifest.images` to `checkUserParts(parts, where, undefined, limits)` and
-`inputDigest(input, limits)`. Omitted fields use the defaults.
+Set positive safe integers with `maxTurnBase64 >= maxImageBase64`. To change
+limits without restarting, call `agent.images.configure({ maxUserImages: 6 })`.
+It saves the supplied fields in agent storage and returns all four limits.
+`agent.images.reset("maxUserImages")` restores one manifest default.
+`agent.images.reset()` restores all four. Invalid changes leave settings intact.
+
+Each turn takes a snapshot when it starts running, so queued turns pick up
+changes while active turns keep their limits. For preflight, read
+`const limits = agent.images.settings()` and pass the result to
+`checkUserParts(parts, where, undefined, limits)` and `inputDigest(input, limits)`.
+Tightening limits can block retries. [Runtime limits and retries](docs/mechanisms.md#changing-image-limits-at-runtime)
+explains how saved overrides interact with new defaults.
 
 Each tool continuation resends eligible images from the turn. Higher limits
 can increase request size and cost with every round. SQLite stores retained

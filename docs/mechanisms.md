@@ -405,16 +405,6 @@ with `maxTurnBase64 >= maxImageBase64`. For example, to lower the turn
 budget to 5,242,880 characters, also lower the single-image limit to that
 value or less.
 
-Use the same `limits` object for `manifest.images` and preflight calls
-`checkUserParts(parts, "Attachments", undefined, limits)` and
-`inputDigest(input, limits)`. Both helpers accept partial settings and
-use the exported defaults when omitted. Limits affect validation only,
-so the same accepted input retains its digest. If a previously accepted
-input exceeds tighter limits after reopening the database,
-`inputRetryStatus` reports `retry_state_changed` for an otherwise eligible retry.
-Mechanism timeline writes apply the user limits. Ordinary tool limits
-also apply to auxiliary runs and `agent.tools.run`.
-
 Every tool continuation resends eligible images from the turn. Raising
 limits can multiply request volume and cost across rounds. SQLite stores
 retained images as base64, and a conversation fork copies them again.
@@ -440,6 +430,61 @@ every successful request this turn. Check `source`, `toolCallId` when present,
 the one-based `index` in the original image sequence and `reason`. A failed
 vision attempt followed by successful text fallback can yield `no-vision`.
 A later request dropping an already delivered image does not undo delivery.
+
+### Changing image limits at runtime
+
+Use `agent.images` to update all conversations without draining the queue
+or recreating the agent. A settings form can submit only the edited fields
+and display the complete result. Projection settings such as `user`, `tool`
+and `toolImageBatch` remain fixed for the lifetime of the agent.
+
+```ts
+import { checkUserParts, inputDigest, type Agent, type ImageLimits, type TurnEvent } from "firekeeper-core";
+
+export function saveLimits(agent: Agent, patch: Partial<ImageLimits>) {
+  return agent.images.configure(patch);
+}
+
+export function preflight(agent: Agent, input: TurnEvent["input"]) {
+  const limits = agent.images.settings();
+  checkUserParts(input.attachments ?? [], "Attachments", undefined, limits);
+  return inputDigest(input, limits);
+}
+```
+
+`settings()` returns a fresh copy. `configure({ maxUserImages: 6 })` saves
+only the supplied overrides in agent-level KV. `reset("maxUserImages")`
+removes one override and `reset()` removes all four. Both operations return
+the complete effective limits. An unknown field, invalid value or conflicting
+pair rejects the entire change before any write. This includes a single
+reset that would make the turn budget smaller than the per-image limit.
+Change both sizes in one call when needed.
+
+After a restart, fields without overrides follow the new manifest and its
+built-in defaults. An invalid manifest still fails at startup. The agent
+ignores malformed saved data and skips individual invalid fields. If the
+merged size limits conflict, both sizes fall back to their manifest defaults
+and valid count overrides stay active. Reads leave stored overrides intact,
+so compatible defaults can make them active again. The next successful
+`configure` or `reset` removes ignored values.
+
+- A turn snapshots limits **when it starts running**, after waiting in the
+  conversation queue. Changes affect queued turns and new conversations.
+  The active turn keeps its snapshot for input, retries, tool continuations,
+  previews, auxiliary work and delivery tracking. External `agent.tools.run`
+  calls and manual `agent.compress.now` runs take their own snapshots at
+  execution time.
+- Mechanism `timeline.append` validates new content blocks against the user
+  limits at write time. Existing history remains readable. Lowering a limit
+  does not trim or revalidate previously stored images.
+- Preflight reflects the settings at the time of the check. Both helpers
+  accept partial limits and fill gaps from the built-in defaults. The digest
+  depends only on the input. Dispatch always validates again at execution.
+- `inputRetryStatus` checks current limits. If an otherwise retryable input
+  now exceeds them, it returns `retry_state_changed`. Retrying that input while
+  over the limit yields `failed` with reason `invalid` and leaves the accepted
+  record unchanged. Raising the limits permits a retry if the other eligibility
+  checks still pass.
 
 ### Choosing a tool image channel
 

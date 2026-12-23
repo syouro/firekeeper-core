@@ -219,10 +219,17 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 | `maxImageBase64` | `MAX_IMAGE_BASE64`（10,485,760） | 单张图的 base64 字符数 |
 | `maxTurnBase64` | `MAX_TURN_BASE64`（20,971,520） | 本回合新增图片的 base64 字符总数 |
 
-四项都须为正的安全整数。补齐默认值后，`maxTurnBase64` 必须大于或等于
-`maxImageBase64`。用 `checkUserParts(parts, where, undefined, limits)` 和
-`inputDigest(input, limits)` 预检时，`limits` 请传入与 `manifest.images` 一致的配置，
-未指定的字段沿用默认值。
+四项都须为正的安全整数，并满足 `maxTurnBase64 >= maxImageBase64`。
+运行中可调用 `agent.images.configure({ maxUserImages: 6 })`，无需重启。
+它只把传入的字段保存到 agent 级存储，返回全部四项生效值。
+`agent.images.reset("maxUserImages")` 恢复单项清单默认值，
+`agent.images.reset()` 恢复全部四项。无效修改会保留原设置。
+
+每轮出队开始执行时取快照。排队中的回合使用新值，已开始的回合沿用旧值。
+预检时用 `const limits = agent.images.settings()` 取当前值，再传给
+`checkUserParts(parts, where, undefined, limits)` 和 `inputDigest(input, limits)`。
+调低上限可能影响重试。重试条件和重启后覆盖值与新默认值的关系见
+[运行中修改图片上限](docs/mechanisms.md#changing-image-limits-at-runtime)。
 
 每次工具续轮都会重发本回合仍可发送的图片。调大上限会随轮数增加请求体积和费用。
 保留的图片以 base64 存入 SQLite，会话分叉时会再复制一份。

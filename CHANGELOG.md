@@ -2,6 +2,17 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Read and update the four image limits through `agent.images.settings()`,
+  `configure(patch)` and `reset(field?)`. The exported `ImageLimits` type
+  describes all four values. Overrides persist in agent storage. Each turn
+  picks up changes when it starts running, including turns already queued.
+  Use the current limits for preflight. Tightening them can block a retry
+  without changing the accepted input or its digest.
+
 ## [0.2.0] - 2026-12-22
 
 ### Changed

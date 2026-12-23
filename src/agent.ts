@@ -11,6 +11,7 @@ import { createPromptAccess, createPromptResolver } from "./prompts/resolver.js"
 import { Timeline } from "./timeline.js";
 import { applySpokeWrite, type SpokeWrite } from "./spoke-commit.js";
 import { Slots } from "./slots.js";
+import { ImageSettingsStore } from "./image-settings.js";
 import { checkCompress, Compressor, CompressSettingsStore } from "./compress.js";
 import { conversationInfo, forkView, newConversationId } from "./conversations.js";
 import { checkPost, checkReply, land, notify, snapshotGuard, type GuardCheck } from "./delivery.js";
@@ -121,7 +122,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   checkManifest(mechanisms);
   for (const mechanism of mechanisms) checkSwitch(mechanism);
   const compressDefaults = checkCompress(manifest.compress);
-  const imagePolicy = checkImagePolicy(manifest.images);
+  const imageSettings = new ImageSettingsStore(plugs.store, plugs.clock, checkImagePolicy(manifest.images));
   const offload = checkOffload(manifest.offload);
   function currentOffload(): typeof offload {
     if (!offload || !plugs.readOffloadAutoMinChars) return offload;
@@ -139,7 +140,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   const id = plugs.store.getAgentId();
   // 迁移先于 mount：mount 里就能读自己的表。
   runMigrations(mechanisms, plugs.store);
-  const timeline = new Timeline(plugs.store, plugs.clock, imagePolicy, plugs.onHookError);
+  const timeline = new Timeline(plugs.store, plugs.clock, () => imageSettings.current(), plugs.onHookError);
   const slots = new Slots();
   // 处理函数里的 agent 入口到点才调，那时 agent 已经建好。
   let agent: Agent | undefined;
@@ -206,7 +207,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
 
   function auxiliaryRunner(
     event: TurnEvent, hooks: HookSet, enabled: (owner: string) => boolean, addUsage: (usage: ModelUsage) => void,
-    requests = models,
+    requests: ModelRequests, imagePolicy: Required<ImagePolicy>,
   ) {
     return new AuxiliaryRunner({
       agentId: id, event, hooks, enabled, plans, models: requests, store: plugs.store, prompts, clock: plugs.clock,
@@ -218,9 +219,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
 
   function auxiliary(
     event: TurnEvent, hooks: HookSet, enabled: (owner: string) => boolean, addUsage: (usage: ModelUsage) => void,
-    requests: ModelRequests,
+    requests: ModelRequests, imagePolicy: Required<ImagePolicy>,
   ) {
-    const runner = auxiliaryRunner(event, hooks, enabled, addUsage, requests);
+    const runner = auxiliaryRunner(event, hooks, enabled, addUsage, requests, imagePolicy);
     return runner.run.bind(runner);
   }
 
@@ -235,7 +236,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   }
 
   async function run(
-    event: TurnEvent, stream: TurnStream, state: TurnState, check: GuardCheck, options?: DispatchOptions,
+    event: TurnEvent, stream: TurnStream, state: TurnState, check: GuardCheck, imagePolicy: Required<ImagePolicy>,
+    options?: DispatchOptions,
   ): Promise<TurnOutcome> {
     const retryOf = options?.retryOf;
     event.signal?.throwIfAborted();
@@ -358,7 +360,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     // 压缩的用量计进结局，但不算触发用的「上次请求」。
     if (!retry && compressor) await compressor.maybe({
       eventId: event.id, conversation: event.conversation, lastInput: usages.get(event.conversation)?.inputTokens, signal: event.signal, hooks,
-      auxiliary: requests => auxiliary(event, hooks, live.mechanism, addUsage, requests),
+      auxiliary: requests => auxiliary(event, hooks, live.mechanism, addUsage, requests, imagePolicy),
       committed: () => usages.set(event.conversation, undefined),
       push: chunk => stream.push(chunk), addUsage,
     });
@@ -502,7 +504,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       gates: hooks.toolGates.filter(({ hook }) => hook.turnKinds.includes(event.turnKind)),
       observers: hooks.toolObservers,
       state: { denied: false, counts: new Map() },
-      runAuxiliary: (request, caller) => auxiliaryRunner(event, hooks, live.mechanism, addUsage, turnModels).runFromTool(
+      runAuxiliary: (request, caller) => auxiliaryRunner(event, hooks, live.mechanism, addUsage, turnModels, imagePolicy).runFromTool(
         request, { plan, view, state: pipeline.state, caller },
       ),
     };
@@ -714,6 +716,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     try {
       return await enqueue(conversation, async () => {
         signal.throwIfAborted();
+        const imagePolicy = imageSettings.snapshot();
         if (!plugs.store.hasConversation(conversation)) throw new Error(`Conversation not found: ${conversation}`);
         const plan = externalPlan(turnKind, grants);
         const entry = plan.tools.get(call.name);
@@ -779,7 +782,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     },
     timeline: timeline.reader(),
     inputRetryStatus(conversation, input, attempt, source, turnKind) {
-      return readRetryStatus(plugs.store, timeline, conversation, input, attempt, source, turnKind, imagePolicy);
+      return readRetryStatus(plugs.store, timeline, conversation, input, attempt, source, turnKind, imageSettings.current());
     },
     editHistory(conversation, change) {
       return lifecycle.operation(async () => {
@@ -833,6 +836,17 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         return result;
       },
     },
+    images: {
+      settings: () => imageSettings.current(),
+      configure(patch) {
+        lifecycle.assertOpen();
+        return imageSettings.configure(patch);
+      },
+      reset(field) {
+        lifecycle.assertOpen();
+        return imageSettings.reset(field);
+      },
+    },
     compress: {
       summary: summaryReader.get,
       executions(conversation, options = {}) {
@@ -847,13 +861,14 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
             managed.signal.throwIfAborted();
             if (!plugs.store.hasConversation(conversation)) throw new Error(`Conversation not found: ${conversation}`);
             if (!compressor) return { ok: false, reason: "not-configured" as const };
+            const imagePolicy = imageSettings.snapshot();
             const live = switches.live();
             const hooks = liveHooks(allHooks, live.mechanism);
             const event: TurnEvent = { id: randomUUID(), by: "system", source: "compress", turnKind: "compress", conversation, input: { text: "" }, reply: { to: "caller" }, signal: managed.signal };
             let usage: ModelUsage | undefined;
             const addUsage = (next: ModelUsage) => { usage = addModelUsage(usage, next); };
             const result = await compressor.maybe({ eventId: event.id, conversation, signal: managed.signal, hooks, addUsage,
-              auxiliary: requests => auxiliary(event, hooks, live.mechanism, addUsage, requests),
+              auxiliary: requests => auxiliary(event, hooks, live.mechanism, addUsage, requests, imagePolicy),
               committed: () => usages.set(conversation, undefined),
               push: chunk => {
                 if (chunk.type !== "compress") return;
@@ -990,12 +1005,17 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         const reply: unknown = event.reply;
         const check = typeof reply === "object" && reply !== null && "to" in reply && (reply.to === "deliver" || reply.to === "record") && "guard" in reply
           ? snapshotGuard(deliveryDeps, reply.guard) : undefined;
+        let finish: (() => void) | undefined;
         const complete = async (started: number): Promise<TurnOutcome> => {
           const state: TurnState = { all: [], start: 0 };
           let result: TurnOutcome;
           try {
+            const imagePolicy = imageSettings.snapshot();
+            finish = plugs.beginOperation?.({ kind: "turn", turnKind: event.turnKind });
+            if (turnDiagnostic) observeTurn({ phase: "started", ...diagnosticRef, source: event.source,
+              turnKind: event.turnKind, parentEventId: options?.diagnosticParentEventId ?? options?.retryOf });
             state.view = eventView(event);
-            result = await run(event, stream, state, check, options);
+            result = await run(event, stream, state, check, imagePolicy, options);
           } catch (error) {
             result = failureOf(error, state.commitFailed ? undefined : event.signal);
             if (state.accepted && result.kind === "failed") {
@@ -1036,10 +1056,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           return result;
         };
         const outcome = enqueue(event.conversation, async () => {
-          const finish = plugs.beginOperation?.({ kind: "turn", turnKind: event.turnKind });
           const started = turnDiagnostic ? performance.now() : 0;
-          if (turnDiagnostic) observeTurn({ phase: "started", ...diagnosticRef, source: event.source,
-            turnKind: event.turnKind, parentEventId: options?.diagnosticParentEventId ?? options?.retryOf });
           try { return await complete(started); }
           finally { finish?.(); }
         });

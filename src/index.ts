@@ -20,7 +20,7 @@ export { CACHE_BREAK } from "./slots.js";
 export { checkRuntimePrompt } from "./prompts/resolver.js";
 export type { BuiltinPromptKey } from "./prompts/defaults.js";
 export type { TimerErrorContext, SchedulerErrorContext, SchedulerStatus } from "./types.js";
-export type { TextPart, ImagePart, ContentPart, MessageContent, UnsentReason, UnsentImage, ModelCapabilities, ImagePolicy, VisionProbeOptions, VisionProbeResult } from "./types.js";
+export type { TextPart, ImagePart, ContentPart, MessageContent, UnsentReason, UnsentImage, ModelCapabilities, ImageLimits, ImagePolicy, VisionProbeOptions, VisionProbeResult } from "./types.js";
 export type {
   Agent, AgentManifest, AgentPlugs, AgentStore, AppendResult, Clock, KvAddress, KvHandle, KvKeyDeclaration, KvSpace,
   AgentOperation, CompressionModelInput, TurnModelInput, TurnMaxRoundsInput,

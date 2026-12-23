@@ -3,7 +3,7 @@ import { TurnError } from "./failure.js";
 import { report } from "./hooks.js";
 import { elideToolMessages } from "./tool-offload.js";
 import { omitTextSignature } from "./model-signatures.js";
-import type { ImagePolicy, ModelViewItem, OffloadConfig } from "./types.js";
+import type { ImageLimits, ModelViewItem, OffloadConfig } from "./types.js";
 import type { AppendToUserReading, HookErrorInfo, MessageKindInfo } from "./types.js";
 import type { StoredToolOutcome } from "./types.js";
 import type { AgentStore, AppendResult, Clock, Message, MessageAuthor, MessageKindDeclaration, MessageOrigin, MessageRow, ModelReading, PromptResolver, StoredRow, TimelineEntry, TimelineHandle, TimelineListOptions, TimelineReader } from "./types.js";
@@ -110,7 +110,7 @@ export class Timeline {
   constructor(
     private readonly store: AgentStore,
     private readonly clock: Clock,
-    private readonly imagePolicy: Required<ImagePolicy>,
+    private readonly imageLimits: () => ImageLimits,
     private readonly onError?: (info: HookErrorInfo) => void,
   ) {}
 
@@ -175,7 +175,7 @@ export class Timeline {
           if (record.role !== "user" || !["raw", "exclude"].includes(record.model.as)) {
             throw new Error(`Message kind ${write.kind} accepts only string content`);
           }
-          checkUserParts(write.content, "content", undefined, this.imagePolicy);
+          checkUserParts(write.content, "content", undefined, this.imageLimits());
         }
         checkOrigin(write.origin);
         if (write.reasoningContent !== undefined

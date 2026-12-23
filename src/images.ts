@@ -1,3 +1,4 @@
+import { checkLimits, isLimitField } from "./image-settings.js";
 import { errorText } from "./failure.js";
 import { modelErrorDetails } from "./model-error.js";
 import { affix } from "./slots.js";
@@ -7,14 +8,7 @@ import type { ContentPart, ImagePart, ImagePolicy, Message, MessageContent, Mode
 const allowedMediaTypes: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 /** A snapshot of the accepted image MIME types. Mutating it cannot change validation. */
 export const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(allowedMediaTypes);
-/** Default maximum base64 characters per image. */
-export const MAX_IMAGE_BASE64 = 10 * 1024 * 1024;
-/** Default maximum images in one user attachment list. */
-export const MAX_USER_IMAGES = 4;
-/** Default maximum ordinary image positions per tool receipt. Previews use the remaining turn budget. */
-export const MAX_TOOL_IMAGES = 4;
-/** Default maximum base64 characters across newly supplied images in a turn. */
-export const MAX_TURN_BASE64 = 20 * 1024 * 1024;
+export { MAX_IMAGE_BASE64, MAX_USER_IMAGES, MAX_TOOL_IMAGES, MAX_TURN_BASE64 } from "./image-settings.js";
 
 // 本回合新进图片的累计量；超出之后的工具图一律按超限处理。
 export interface ImageBudget { used: number; exhausted: boolean }
@@ -81,33 +75,15 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const UNSENT_KEY: Record<UnsentReason, string> = { "no-vision": "images.noVision", invalid: "images.invalid", "too-large": "images.tooLarge" };
 
-const defaultLimits = {
-  maxUserImages: MAX_USER_IMAGES,
-  maxToolImages: MAX_TOOL_IMAGES,
-  maxImageBase64: MAX_IMAGE_BASE64,
-  maxTurnBase64: MAX_TURN_BASE64,
-};
-
 export function checkImagePolicy(value: unknown = {}): Required<ImagePolicy> {
   if (!isRecord(value)) throw new Error("images must be an object");
   for (const key of Object.keys(value)) {
-    if (!Object.hasOwn(defaultLimits, key)
+    if (!isLimitField(key)
       && !["user", "tool", "restoreUserNoVision", "toolImageBatch", "allowGifToolPreview"].includes(key)) {
       throw new Error(`Unknown images field: ${key}`);
     }
   }
-  const limits = { ...defaultLimits };
-  for (const key of Object.keys(defaultLimits) as (keyof typeof defaultLimits)[]) {
-    const limit = value[key];
-    if (limit === undefined) continue;
-    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) {
-      throw new Error(`images.${key} must be a positive safe integer`);
-    }
-    limits[key] = limit;
-  }
-  if (limits.maxTurnBase64 < limits.maxImageBase64) {
-    throw new Error(`images.maxTurnBase64 (${limits.maxTurnBase64}) must be at least images.maxImageBase64 (${limits.maxImageBase64}). Set both limits together if needed.`);
-  }
+  const limits = checkLimits(value);
   const pick = (key: "user" | "tool", fallback: "all" | "current-turn") => {
     const mode = value[key];
     if (mode === undefined) return fallback;
@@ -138,7 +114,7 @@ function readText(part: Record<string, unknown>): TextPart | undefined {
 
 // 用户附件与机制写入是调用方写错：任何一项不合法就整条拒绝；错误文字不带 data。
 /**
- * Validate user blocks with the same limits as manifest.images. Omitted limits use the exported defaults.
+ * Pass agent.images.settings() to validate user blocks against the current limits. Omitted limits use the exported defaults.
  * Pass undefined for budget to start a fresh count. The location label appears in validation errors.
  */
 export function checkUserParts(
