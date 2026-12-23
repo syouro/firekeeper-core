@@ -195,7 +195,7 @@ export class AuxiliaryRunner {
         signal?.throwIfAborted();
         if (confirmation.blocked) return confirmation.blocked;
         if (ran.result.end) return result("silent", textOf(ran.result.content));
-        const content = checkToolContent(ran.result.content, budget);
+        const content = checkToolContent(ran.result.content, budget, d.imagePolicy);
         if (content === undefined) throw new Error(`Auxiliary tool ${call.name} returned invalid content`);
         messages.push({ role: "tool", toolCallId: call.id, content, ...(ran.result.keep ? { elided: false } : {}) });
       }

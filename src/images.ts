@@ -7,13 +7,13 @@ import type { ContentPart, ImagePart, ImagePolicy, Message, MessageContent, Mode
 const allowedMediaTypes: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
 /** A snapshot of the accepted image MIME types. Mutating it cannot change validation. */
 export const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(allowedMediaTypes);
-/** Maximum base64 characters per image. */
+/** Default maximum base64 characters per image. */
 export const MAX_IMAGE_BASE64 = 10 * 1024 * 1024;
-/** Maximum images in one user attachment list. */
+/** Default maximum images in one user attachment list. */
 export const MAX_USER_IMAGES = 4;
-/** Maximum ordinary image positions per tool receipt. Previews use the remaining turn budget. */
+/** Default maximum ordinary image positions per tool receipt. Previews use the remaining turn budget. */
 export const MAX_TOOL_IMAGES = 4;
-/** Maximum base64 characters across newly supplied images in a turn. */
+/** Default maximum base64 characters across newly supplied images in a turn. */
 export const MAX_TURN_BASE64 = 20 * 1024 * 1024;
 
 // 本回合新进图片的累计量；超出之后的工具图一律按超限处理。
@@ -23,13 +23,13 @@ export const newBudget = (): ImageBudget => ({ used: 0, exhausted: false });
 type Preview = { image: ImagePart & { data: string }; status: "sent" | "no-vision" | "too-large" };
 type Candidate = Preview | { reason: UnsentReason };
 
-function readPreview(part: unknown, allowGif: boolean): Candidate {
+function readPreview(part: unknown, keep: boolean, policy: Required<ImagePolicy>): Candidate {
   if (!isRecord(part) || part.type !== "image" || typeof part.mediaType !== "string"
     || part.unsent !== undefined || part.bytes !== undefined || typeof part.data !== "string"
-    || !(allowedMediaTypes.has(part.mediaType) || (allowGif && part.mediaType === "image/gif"))) {
+    || !(allowedMediaTypes.has(part.mediaType) || (policy.allowGifToolPreview && !keep && part.mediaType === "image/gif"))) {
     return { reason: "invalid" };
   }
-  const reason = dataProblem(part.data);
+  const reason = dataProblem(part.data, policy.maxImageBase64);
   if (reason) return { reason };
   return { image: { type: "image", mediaType: part.mediaType, data: part.data }, status: "too-large" };
 }
@@ -38,10 +38,10 @@ function readPreview(part: unknown, allowGif: boolean): Candidate {
 export class TurnImagePreviews {
   private readonly byReceipt = new Map<Message, { images: Candidate[]; keep: boolean }>();
 
-  constructor(private readonly budget: ImageBudget, private readonly allowGif = false) {}
+  constructor(private readonly budget: ImageBudget, private readonly policy: Required<ImagePolicy>) {}
 
   add(receipt: Message, candidates: readonly unknown[], keep: boolean): void {
-    const images = Array.from(candidates, part => readPreview(part, this.allowGif && !keep));
+    const images = Array.from(candidates, part => readPreview(part, keep, this.policy));
     if (images.length) this.byReceipt.set(receipt, { images, keep });
   }
 
@@ -59,7 +59,7 @@ export class TurnImagePreviews {
     selected: Preview[]; attach: boolean; originalLastReceipt?: Message;
   }): Message[] {
     if (!this.byReceipt.size || this.budget.exhausted) return rows;
-    let remaining = MAX_TURN_BASE64 - this.budget.used;
+    let remaining = this.policy.maxTurnBase64 - this.budget.used;
     return rows.map((message, index) => {
       // 达到工具轮上限时，最后一条回执的文字已加过提示，仍按原对象查。
       const original = index === rows.length - 1 ? request?.originalLastReceipt ?? message : message;
@@ -81,14 +81,32 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const UNSENT_KEY: Record<UnsentReason, string> = { "no-vision": "images.noVision", invalid: "images.invalid", "too-large": "images.tooLarge" };
 
-export function checkImagePolicy(value: unknown): Required<ImagePolicy> {
-  if (value === undefined) return { user: "all", tool: "current-turn",
-    restoreUserNoVision: false, toolImageBatch: "labeled", allowGifToolPreview: false };
+const defaultLimits = {
+  maxUserImages: MAX_USER_IMAGES,
+  maxToolImages: MAX_TOOL_IMAGES,
+  maxImageBase64: MAX_IMAGE_BASE64,
+  maxTurnBase64: MAX_TURN_BASE64,
+};
+
+export function checkImagePolicy(value: unknown = {}): Required<ImagePolicy> {
   if (!isRecord(value)) throw new Error("images must be an object");
   for (const key of Object.keys(value)) {
-    if (!["user", "tool", "restoreUserNoVision", "toolImageBatch", "allowGifToolPreview"].includes(key)) {
+    if (!Object.hasOwn(defaultLimits, key)
+      && !["user", "tool", "restoreUserNoVision", "toolImageBatch", "allowGifToolPreview"].includes(key)) {
       throw new Error(`Unknown images field: ${key}`);
     }
+  }
+  const limits = { ...defaultLimits };
+  for (const key of Object.keys(defaultLimits) as (keyof typeof defaultLimits)[]) {
+    const limit = value[key];
+    if (limit === undefined) continue;
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) {
+      throw new Error(`images.${key} must be a positive safe integer`);
+    }
+    limits[key] = limit;
+  }
+  if (limits.maxTurnBase64 < limits.maxImageBase64) {
+    throw new Error(`images.maxTurnBase64 (${limits.maxTurnBase64}) must be at least images.maxImageBase64 (${limits.maxImageBase64}). Set both limits together if needed.`);
   }
   const pick = (key: "user" | "tool", fallback: "all" | "current-turn") => {
     const mode = value[key];
@@ -100,14 +118,14 @@ export function checkImagePolicy(value: unknown): Required<ImagePolicy> {
   if (typeof restoreUserNoVision !== "boolean") throw new Error("images.restoreUserNoVision must be a boolean");
   if (toolImageBatch !== "labeled" && toolImageBatch !== "images-only") throw new Error("Invalid images.toolImageBatch");
   if (typeof allowGifToolPreview !== "boolean") throw new Error("images.allowGifToolPreview must be a boolean");
-  return { user: pick("user", "all"), tool: pick("tool", "current-turn"),
+  return { ...limits, user: pick("user", "all"), tool: pick("tool", "current-turn"),
     restoreUserNoVision, toolImageBatch, allowGifToolPreview };
 }
 
 // 只看字符集、填充与长度，不解码：核不处理图像本身。
-function dataProblem(data: unknown): UnsentReason | undefined {
+function dataProblem(data: unknown, maxImageBase64: number): UnsentReason | undefined {
   if (typeof data !== "string") return "invalid";
-  if (data.length > MAX_IMAGE_BASE64) return "too-large";
+  if (data.length > maxImageBase64) return "too-large";
   if (data.length % 4 !== 0 || !BASE64.test(data)) return "invalid";
   return undefined;
 }
@@ -119,8 +137,14 @@ function readText(part: Record<string, unknown>): TextPart | undefined {
 }
 
 // 用户附件与机制写入是调用方写错：任何一项不合法就整条拒绝；错误文字不带 data。
-/** Validate user content and throw on the first invalid block. The location label appears in errors. */
-export function checkUserParts(parts: unknown, where: string, budget: ImageBudget = newBudget()): ContentPart[] {
+/**
+ * Validate user blocks with the same limits as manifest.images. Omitted limits use the exported defaults.
+ * Pass undefined for budget to start a fresh count. The location label appears in validation errors.
+ */
+export function checkUserParts(
+  parts: unknown, where: string, budget: ImageBudget = newBudget(), limits?: ImagePolicy,
+): ContentPart[] {
+  const policy = checkImagePolicy(limits);
   if (!Array.isArray(parts)) throw new Error(`${where} must be an array`);
   const result: ContentPart[] = [];
   let images = 0;
@@ -137,20 +161,20 @@ export function checkUserParts(parts: unknown, where: string, budget: ImageBudge
     if (part.type !== "image") throw new Error(`${at} has an unsupported type`);
     if (part.unsent !== undefined || part.bytes !== undefined) throw new Error(`${at} cannot specify unsent or bytes. Only the kernel can set them`);
     if (typeof part.mediaType !== "string" || !allowedMediaTypes.has(part.mediaType)) throw new Error(`${at} has an unsupported media type. Expected ${[...allowedMediaTypes].join(" / ")}`);
-    const problem = dataProblem(part.data);
+    const problem = dataProblem(part.data, policy.maxImageBase64);
     if (problem === "invalid") throw new Error(`${at}: data is not valid base64`);
-    if (problem === "too-large") throw new Error(`${at} exceeds the per-image limit of ${MAX_IMAGE_BASE64} base64 characters`);
-    if (++images > MAX_USER_IMAGES) throw new Error(`${where}: at most ${MAX_USER_IMAGES} images are allowed`);
+    if (problem === "too-large") throw new Error(`${at} exceeds the per-image limit of ${policy.maxImageBase64} base64 characters`);
+    if (++images > policy.maxUserImages) throw new Error(`${where}: at most ${policy.maxUserImages} images are allowed`);
     const data = part.data as string;
     budget.used += data.length;
-    if (budget.used > MAX_TURN_BASE64) throw new Error(`Images in this turn exceed ${MAX_TURN_BASE64} base64 characters`);
+    if (budget.used > policy.maxTurnBase64) throw new Error(`Images in this turn exceed ${policy.maxTurnBase64} base64 characters`);
     result.push({ type: "image", mediaType: part.mediaType, data });
   });
   return result;
 }
 
 // 工具图不合法只标未送达、不让回合失败：截图等副作用已经发生。其余形状不对交回 undefined，按机制出错。
-export function checkToolContent(content: unknown, budget: ImageBudget): MessageContent | undefined {
+export function checkToolContent(content: unknown, budget: ImageBudget, policy: Required<ImagePolicy>): MessageContent | undefined {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return undefined;
   const result: ContentPart[] = [];
@@ -167,10 +191,10 @@ export function checkToolContent(content: unknown, budget: ImageBudget): Message
     images++;
     const mediaType = typeof part.mediaType === "string" ? part.mediaType.slice(0, 100) : "";
     const data = part.data;
-    let reason = part.unsent !== undefined || part.bytes !== undefined || !allowedMediaTypes.has(mediaType) ? "invalid" as const : dataProblem(data);
+    let reason = part.unsent !== undefined || part.bytes !== undefined || !allowedMediaTypes.has(mediaType) ? "invalid" as const : dataProblem(data, policy.maxImageBase64);
     if (!reason) {
-      if (images > MAX_TOOL_IMAGES) reason = "too-large";
-      else if (budget.exhausted || budget.used + (data as string).length > MAX_TURN_BASE64) { budget.exhausted = true; reason = "too-large"; }
+      if (images > policy.maxToolImages) reason = "too-large";
+      else if (budget.exhausted || budget.used + (data as string).length > policy.maxTurnBase64) { budget.exhausted = true; reason = "too-large"; }
     }
     if (reason) {
       result.push({ type: "image", mediaType, bytes: typeof data === "string" ? data.length : 0, unsent: reason });

@@ -388,16 +388,38 @@ background and auxiliary calls can lack it.
 ## Images and previews
 
 Use raw base64 without a data URL prefix. Validation checks alphabet,
-padding and length without decoding the image. Import these limits from
-`firekeeper-core`. Providers can impose tighter limits.
+padding and length without decoding the image. Import `IMAGE_MEDIA_TYPES`
+from `firekeeper-core` for a snapshot of the allowed types (`image/png`,
+`image/jpeg` and `image/webp`). Mutating the snapshot cannot change validation.
 
-| Export | Limit |
-| --- | --- |
-| `IMAGE_MEDIA_TYPES` | Snapshot of `image/png`, `image/jpeg` and `image/webp`. Mutating it cannot change validation. |
-| `MAX_USER_IMAGES` | 4 images per user attachment list |
-| `MAX_TOOL_IMAGES` | First 4 image positions per tool `content`, counting invalid positions |
-| `MAX_IMAGE_BASE64` | 10,485,760 base64 characters per image |
-| `MAX_TURN_BASE64` | 20,971,520 base64 characters across new user and tool images in a turn |
+| Optional `manifest.images` field | Default export | Default limit |
+| --- | --- | --- |
+| `maxUserImages` | `MAX_USER_IMAGES` | 4 images per user attachment list |
+| `maxToolImages` | `MAX_TOOL_IMAGES` | First 4 image positions per tool `content`, counting invalid positions |
+| `maxImageBase64` | `MAX_IMAGE_BASE64` | 10,485,760 base64 characters per image |
+| `maxTurnBase64` | `MAX_TURN_BASE64` | 20,971,520 base64 characters across new user and tool images in a turn |
+
+Size limits count **base64 characters** before decoding. At startup,
+`createAgent` fills in omitted defaults and requires positive safe integers
+with `maxTurnBase64 >= maxImageBase64`. For example, to lower the turn
+budget to 5,242,880 characters, also lower the single-image limit to that
+value or less.
+
+Use the same `limits` object for `manifest.images` and preflight calls
+`checkUserParts(parts, "Attachments", undefined, limits)` and
+`inputDigest(input, limits)`. Both helpers accept partial settings and
+use the exported defaults when omitted. Limits affect validation only,
+so the same accepted input retains its digest. If a previously accepted
+input exceeds tighter limits after reopening the database,
+`inputRetryStatus` reports `retry_state_changed` for an otherwise eligible retry.
+Mechanism timeline writes apply the user limits. Ordinary tool limits
+also apply to auxiliary runs and `agent.tools.run`.
+
+Every tool continuation resends eligible images from the turn. Raising
+limits can multiply request volume and cost across rounds. SQLite stores
+retained images as base64, and a conversation fork copies them again.
+Providers can enforce stricter limits. Their rejections follow the usual
+model error path.
 
 Invalid user attachments reject the input before a model call. In ordinary
 tool `content`, invalid or oversized image blocks become `invalid` or
@@ -407,7 +429,7 @@ non-image block can still fail the turn. Tool messages carry text to the
 model. A user message after each tool batch carries the images.
 
 In a `tool_result` event, `images` counts validated **content** images and
-`droppedImages` counts validation losses. Six valid small images produce
+`droppedImages` counts validation losses. By default, six valid small images produce
 `images: 4, droppedImages: 2`. All rejected yields `images: 0` and a positive
 drop count. Zero drops are omitted. Text-only receipts omit both fields.
 With `includeToolStart`, `displayParts` keeps a `null` at each original image
@@ -433,7 +455,8 @@ A later request dropping an already delivered image does not undo delivery.
   Outside inline turns, previews require `toolImageBatch: "images-only"`.
   Ignored previews contribute no counts. Gates and observers see the receipt
   without preview data.
-- Previews have the same per-image size limit and no four-image cap.
+- Previews have no count cap. `maxToolImages` applies only to `content`.
+  Previews share the per-image and turn limits.
   Each request tries them in order with the remaining budget, skipping a
   large image if a later smaller one fits. Ordinary images take priority.
   Once an ordinary image exceeds the turn budget, even small previews are

@@ -1240,8 +1240,16 @@ export interface AgentManifest {
   images?: ImagePolicy;
 }
 
-/** Rules for image projection, history and preview formats. */
+/** Rules for image limits, projection, history and preview formats. Limits must be positive safe integers. */
 export interface ImagePolicy {
+  /** Positive safe integer limit per user attachment list. Defaults to MAX_USER_IMAGES (4). */
+  maxUserImages?: number;
+  /** Positive safe integer limit on ordinary tool image positions per receipt. Defaults to MAX_TOOL_IMAGES (4). */
+  maxToolImages?: number;
+  /** Base64 characters per image, including previews, measured before decoding. Defaults to MAX_IMAGE_BASE64 (10,485,760). */
+  maxImageBase64?: number;
+  /** Base64 characters per turn, measured before decoding. Must cover maxImageBase64. Defaults to MAX_TURN_BASE64 (20,971,520). */
+  maxTurnBase64?: number;
   /** User image history policy. Defaults to all. */
   user?: "all" | "current-turn";
   /** Tool image history policy. Defaults to current-turn. */
@@ -1569,7 +1577,7 @@ export interface Agent {
   readonly id: string;
   /** Read the committed timeline. */
   readonly timeline: TimelineReader;
-  /** Check whether an input is reusable. Dispatch rechecks eligibility inside the queue. */
+  /** Check retry eligibility under the current image limits. Dispatch checks again inside the queue. */
   readonly inputRetryStatus: (conversation: string, id: string, attemptId: string, source: string, turnKind: string) =>
     | "retry_not_accepted" | "retry_source_mismatch" | "retry_state_changed" | "retry_tool_started"
     | "retry_not_latest" | "retry_summarized" | "ready";

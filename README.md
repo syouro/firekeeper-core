@@ -218,12 +218,28 @@ not token usage. Changing enabled slots can reduce prefix cache hits.
 
 ### Images and previews
 
-Declare `vision: true` on a capable adapter. PNG, JPEG and WebP use raw
-base64, with up to four user images per input or four ordinary tool images
-per receipt. Limits are 10,485,760 characters per image and 20,971,520
-per turn. Invalid attachments reject the input. Tool images can become
-placeholders. Import `IMAGE_MEDIA_TYPES`, `MAX_USER_IMAGES`, `MAX_TOOL_IMAGES`,
-`MAX_IMAGE_BASE64` and `MAX_TURN_BASE64` from `firekeeper-core`.
+Declare `vision: true` on a capable adapter. Use raw base64 for PNG, JPEG
+or WebP. Import `IMAGE_MEDIA_TYPES` and the following defaults from
+`firekeeper-core`. Invalid attachments reject the input. Invalid tool
+images become placeholders.
+
+| Optional `manifest.images` field | Default | Scope |
+| --- | --- | --- |
+| `maxUserImages` | `MAX_USER_IMAGES` (4) | Per user attachment list |
+| `maxToolImages` | `MAX_TOOL_IMAGES` (4) | Per tool receipt, including invalid image positions in `content` |
+| `maxImageBase64` | `MAX_IMAGE_BASE64` (10,485,760) | Base64 characters per image |
+| `maxTurnBase64` | `MAX_TURN_BASE64` (20,971,520) | Base64 characters across new images in a turn |
+
+Set positive safe integers. After defaults apply, `maxTurnBase64` must be
+at least `maxImageBase64`. For preflight, pass the same `limits` as
+`manifest.images` to `checkUserParts(parts, where, undefined, limits)` and
+`inputDigest(input, limits)`. Omitted fields use the defaults.
+
+Each tool continuation resends eligible images from the turn. Higher limits
+can increase request size and cost with every round. SQLite stores retained
+images as base64 and forks copy them again. Stricter provider limits can
+cause model errors. Previews have no count cap. Only the per-image and
+remaining turn budgets limit their size, regardless of `maxToolImages`.
 
 `tool_result.images` counts validated content images. `droppedImages` counts
 validation losses. Check `outcome.images?.unsent` on spoken or silent turns

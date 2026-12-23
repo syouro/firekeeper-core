@@ -26,6 +26,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Configure `maxUserImages`, `maxToolImages`, `maxImageBase64` and
+  `maxTurnBase64` under `manifest.images`. Defaults remain 4 user images,
+  4 ordinary tool images per receipt, 10,485,760 base64 characters per image
+  and 20,971,520 per turn. Previews share the size limits without a count cap.
+  Use the same partial policy with `checkUserParts(parts, where, budget, limits)`
+  and `inputDigest(input, limits)`. Tightening limits can make a previously
+  accepted input ineligible for retry (`retry_state_changed`).
 - `onHookError` reports exceptions from tool `confirm` and `execute` with
   `at: "tool"`, the tool name in `hook` and the original thrown value in
   `error`. Update exhaustive handlers for `HookErrorInfo["at"]` and protect

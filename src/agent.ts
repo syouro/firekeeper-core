@@ -1,4 +1,4 @@
-import type { Agent, AgentManifest, AgentPlugs, ConversationRow, Message, MessageContent, ModelPort, ModelUsage, ToolCall, ToolContext, ToolResult, TurnEvent, TurnEventView, TurnHandle, TurnOutcome, UnsentImage } from "./types.js";
+import type { ImagePolicy, Agent, AgentManifest, AgentPlugs, ConversationRow, Message, MessageContent, ModelPort, ModelUsage, ToolCall, ToolContext, ToolResult, TurnEvent, TurnEventView, TurnHandle, TurnOutcome, UnsentImage } from "./types.js";
 import { collectHooks, eventView, liveHooks, runAfterTurn, runSessionLoad, type HookSet } from "./hooks.js";
 import {
   livePlan, narrowToolPlan, planTurnKinds, resolveMaxToolRounds, runToolCall, type PipelineContext,
@@ -71,10 +71,10 @@ function readGate(result: unknown): GateVerdict | "invalid" {
 }
 
 // 附件在前、正文在后；没有附件仍是原字符串，文字回合逐字节不变。
-function userInput(input: TurnEvent["input"], budget: ImageBudget): MessageContent {
+function userInput(input: TurnEvent["input"], budget: ImageBudget, policy: Required<ImagePolicy>): MessageContent {
   const attachments: unknown = (input as { attachments?: unknown }).attachments;
   if (attachments === undefined || (Array.isArray(attachments) && !attachments.length)) return input.text;
-  const parts = checkUserParts(attachments, "Attachments", budget);
+  const parts = checkUserParts(attachments, "Attachments", budget, policy);
   return typeof input.text === "string" && input.text ? [...parts, { type: "text", text: input.text }] : parts;
 }
 
@@ -139,7 +139,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   const id = plugs.store.getAgentId();
   // 迁移先于 mount：mount 里就能读自己的表。
   runMigrations(mechanisms, plugs.store);
-  const timeline = new Timeline(plugs.store, plugs.clock, plugs.onHookError);
+  const timeline = new Timeline(plugs.store, plugs.clock, imagePolicy, plugs.onHookError);
   const slots = new Slots();
   // 处理函数里的 agent 入口到点才调，那时 agent 已经建好。
   let agent: Agent | undefined;
@@ -258,16 +258,16 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     // 附件在调模型、建会话之前校验：调用方写错不留任何痕迹。
     const budget = newBudget();
     let input: Message;
-    try { input = { role: "user", content: userInput(event.input, budget) }; }
+    try { input = { role: "user", content: userInput(event.input, budget, imagePolicy) }; }
     catch (error) { throw new TurnError("invalid", errorText(error)); }
     const accepts = event.by === "user" && reply.to === "inline";
     if ((event.speaker || options?.acceptSpeaker) && (!accepts || (event.speaker && options?.acceptSpeaker))) {
       throw new TurnError("invalid", "Specify only one speaker source and only for user input with an inline reply");
     }
-    const digest = accepts || retryOf !== undefined ? inputDigest(event.input) : undefined;
+    const digest = accepts || retryOf !== undefined ? inputDigest(event.input, imagePolicy) : undefined;
     if (accepts && plugs.store.acceptedInput(event.conversation, event.id)) throw new TurnError("invalid", "This conversation has already accepted event.id");
     const retry = retryOf === undefined ? undefined
-      : retryInput(plugs.store, event, retryOf, digest as string, timeline);
+      : retryInput(plugs.store, event, retryOf, digest as string, timeline, imagePolicy);
     // deliver / record：输入是发起方渲染的注记、工具轮之后接不上用户的下一句，只落最后那条回复。
     const lands = reply.to === "deliver" || reply.to === "record" ? reply : undefined;
     // 已经落地过的不调模型，也不跑 gate 与会话加载；落地时照旧再查一次，防并发的两轮。
@@ -336,7 +336,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     }
 
     if (retry) {
-      retryInput(plugs.store, event, retry.id, digest as string, timeline);
+      retryInput(plugs.store, event, retry.id, digest as string, timeline, imagePolicy);
       const active: AcceptedInputRow = { ...retry, state: "active", failureReason: undefined, lastEventId: event.id };
       commit(() => plugs.store.updateAcceptedInput(event.conversation, retry.id, active));
       state.accepted = active;
@@ -398,7 +398,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     // 本回合图片在出现过的所有成功请求里都没以原图发出，落库时记 no-vision；结局清单同一判断。
     const sent = new Set<string>();
     let turnBase = messages.length;
-    const previews = new TurnImagePreviews(budget, imagePolicy.allowGifToolPreview);
+    const previews = new TurnImagePreviews(budget, imagePolicy);
     const turnImages = () => {
       const first = markUnsent([input], history.length, sent);
       const tail = messages.slice(turnBase);
@@ -632,7 +632,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         // end 只能由 execute 带出：管线自己的结果没有它，gate 也改不了。
         if (entry && result.end !== undefined) { ended = { end: result.end, tool: call.name, owner: entry.owner }; break; }
         // 工具图不合法只标未送达：工具已经执行，副作用不能因此作废。
-        const toolContent = checkToolContent(result.content, budget);
+        const toolContent = checkToolContent(result.content, budget, imagePolicy);
         if (toolContent === undefined) throw new TurnError("mechanism", `Tool ${call.name} returned invalid content`, entry ? { id: call.name, mechanism: entry.owner } : undefined);
         const receipt: Message = { role: "tool", toolCallId: call.id, content: toolContent,
           ...(result.keep === true ? { elided: false } : {}) };
@@ -742,7 +742,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
             state: { denied: false, counts: new Map() },
           });
           signal.throwIfAborted();
-          const content = checkToolContent(result.content, newBudget());
+          const content = checkToolContent(result.content, newBudget(), imagePolicy);
           if (content === undefined) throw new Error("Invalid tool receipt content");
           return { content, ...(result.isError ? { isError: true } : {}) };
         } finally {
@@ -779,7 +779,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     },
     timeline: timeline.reader(),
     inputRetryStatus(conversation, input, attempt, source, turnKind) {
-      return readRetryStatus(plugs.store, timeline, conversation, input, attempt, source, turnKind);
+      return readRetryStatus(plugs.store, timeline, conversation, input, attempt, source, turnKind, imagePolicy);
     },
     editHistory(conversation, change) {
       return lifecycle.operation(async () => {

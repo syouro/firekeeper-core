@@ -208,11 +208,26 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 
 ### 图片与预览
 
-在支持看图的适配器上声明 `vision: true`。PNG、JPEG 和 WebP 用纯 base64。
-每次用户输入和每条普通工具回执各限 4 张，每张最多 10,485,760 个字符，每回合最多
-20,971,520 个字符。非法附件会导致输入被拒，非法工具图会变成占位。
-可从 `firekeeper-core` 导入 `IMAGE_MEDIA_TYPES`、`MAX_USER_IMAGES`、`MAX_TOOL_IMAGES`、
-`MAX_IMAGE_BASE64` 和 `MAX_TURN_BASE64`。
+在支持看图的适配器上声明 `vision: true`。PNG、JPEG 和 WebP 使用纯 base64。
+可从 `firekeeper-core` 导入 `IMAGE_MEDIA_TYPES` 和下表中的默认上限常量。
+非法附件会导致输入被拒，非法工具图会变成占位。
+
+| `manifest.images` 可选字段 | 默认值 | 适用范围 |
+| --- | --- | --- |
+| `maxUserImages` | `MAX_USER_IMAGES`（4） | 每次用户输入的附件图片张数 |
+| `maxToolImages` | `MAX_TOOL_IMAGES`（4） | 每条工具回执的 `content` 图片张数，含坏图占用的位置 |
+| `maxImageBase64` | `MAX_IMAGE_BASE64`（10,485,760） | 单张图的 base64 字符数 |
+| `maxTurnBase64` | `MAX_TURN_BASE64`（20,971,520） | 本回合新增图片的 base64 字符总数 |
+
+四项都须为正的安全整数。补齐默认值后，`maxTurnBase64` 必须大于或等于
+`maxImageBase64`。用 `checkUserParts(parts, where, undefined, limits)` 和
+`inputDigest(input, limits)` 预检时，`limits` 请传入与 `manifest.images` 一致的配置，
+未指定的字段沿用默认值。
+
+每次工具续轮都会重发本回合仍可发送的图片。调大上限会随轮数增加请求体积和费用。
+保留的图片以 base64 存入 SQLite，会话分叉时会再复制一份。
+服务商限制更严时，拒绝请求按模型错误处理。预览图没有张数上限，
+仅受单图大小与回合剩余额度约束，`maxToolImages` 对预览无效。
 
 `tool_result.images` 只计正文中通过校验的图，`droppedImages` 只计校验损失。
 在 `spoke` 或 `silent` 结局里查 `outcome.images?.unsent` 可了解未送达的图，含预览。

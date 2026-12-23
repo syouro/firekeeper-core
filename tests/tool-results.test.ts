@@ -42,7 +42,7 @@ function setup(results: ToolResult[], options: {
   } };
   const store = new SqliteStore(":memory:");
   const agent = createAgent({
-    mechanisms: [feature], turnKinds: { chat: {} }, ...options.manifest,
+    turnKinds: { chat: {} }, ...options.manifest, mechanisms: [feature, ...(options.manifest?.mechanisms ?? [])],
     modelRetry: options.fallback ? { primaryAttempts: 1, fallbackAttempts: 1, retryDelayMs: 1 } : undefined,
   }, {
     model, store, clock: new SystemClock(),
@@ -236,4 +236,86 @@ it("finishes the auxiliary execution log when a tool returns no object", async (
   }]);
   expect(result.ok).toBe(true);
   expect(s.errors).toMatchObject([{ at: "tool", hook: "show" }]);
+});
+
+it.each([2, 6])("applies a per-receipt cap of %i to turn and external tools", async maxToolImages => {
+  const content = Array.from({ length: 7 }, () => image());
+  const s = setup([{ content }, { content }], { manifest: { images: { maxToolImages } } });
+  const { receipts, outcome } = await s.send();
+  expect(receipts[0]).toMatchObject({ images: maxToolImages, droppedImages: 7 - maxToolImages });
+  expect(images(s.requests[1])).toHaveLength(maxToolImages);
+  expect(outcome.kind === "spoke" && outcome.images?.unsent).toHaveLength(7 - maxToolImages);
+  const result = await s.agent.tools.run({
+    conversation: "demo", turnKind: "chat", source: "test",
+    grants: [{ tool: "show" }], call: { name: "show", args: {} },
+  });
+  expect(typeof result.content !== "string" && result.content.map(p => p.type === "image" && p.unsent))
+    .toEqual([...Array(maxToolImages).fill(undefined), ...Array(7 - maxToolImages).fill("too-large")]);
+});
+
+it("applies per-image and cumulative character limits to external tool results", async () => {
+  const s = setup([{ content: [image("AAAAAAAAAAAA"), image(), image("BBBBBBBB"), image()] }], {
+    manifest: { images: { maxImageBase64: 8, maxTurnBase64: 8 } },
+  });
+  s.agent.conversations.create("demo");
+  const result = await s.agent.tools.run({
+    conversation: "demo", turnKind: "chat", source: "test",
+    grants: [{ tool: "show" }], call: { name: "show", args: {} },
+  });
+  expect(typeof result.content !== "string" && result.content.map(p => p.type === "image" && p.unsent))
+    .toEqual(["too-large", undefined, "too-large", "too-large"]);
+});
+
+it("uses the configured tool and character caps in auxiliary requests", async () => {
+  const feature = defineMechanism({
+    id: "parent", mount: () => ({
+      prompts: [{ key: "parent.run", title: "Run", purpose: "Test", level: "green", default: "Run", placeholders: [] }],
+      tools: [{ name: "parent", turnKinds: ["chat"], descriptionKey: "parent.run", parameters: {},
+        async execute(_args, ctx) {
+          await ctx.runAuxiliary!({ tools: ["show"], confirmation: "unattended",
+            messages: [{ role: "user", content: "inspect" }] });
+          return { content: "ok" };
+        } }],
+    }),
+  });
+  const s = setup([
+    { content: [image("AAAAAAAAAAAA"), image(), image()] },
+    { content: [image("BBBBBBBB")] },
+  ], {
+    batches: [[{ ...call("parent"), name: "parent" }], [call("size"), call("turn")]],
+    manifest: { mechanisms: [feature], images: { maxToolImages: 2, maxImageBase64: 8, maxTurnBase64: 8 } },
+  });
+  expect((await s.send()).outcome.kind).toBe("spoke");
+  expect(s.execute).toHaveBeenCalledTimes(2);
+  expect(images(s.requests[2])).toEqual([image()]);
+});
+
+it("gives previews the remaining character budget without limiting their count by maxToolImages", async () => {
+  const s = setup([{
+    content: "preview", currentTurnImages: [image("AAAAAAAAAAAA"), image(), image(), image()],
+  }], {
+    manifest: { images: { maxToolImages: 1, maxImageBase64: 8, maxTurnBase64: 12 }, offload: {} },
+    batches: [[call("previews", true)]],
+  });
+  const { outcome, history } = await s.send({ input: { text: "test", attachments: [image()] } });
+  expect(images(s.requests[1])).toHaveLength(3);
+  expect(images(history)).toHaveLength(2);
+  expect(outcome).toMatchObject({ kind: "spoke", images: { unsent: [
+    { index: 1, reason: "too-large" }, { index: 4, reason: "too-large" },
+  ] } });
+});
+
+it("stops retaining previews when later ordinary images exhaust the shared turn budget", async () => {
+  const s = setup([preview(), { content: [image("BBBBBBBB"), image("CCCCCCCC")] }], {
+    manifest: { images: { maxImageBase64: 8, maxTurnBase64: 12 }, offload: {} },
+    batches: [[call("preview", true)], [call("overflow")]],
+  });
+  const { outcome, history, receipts } = await s.send();
+  expect(images(s.requests[1])).toEqual([image()]);
+  expect(images(s.requests[2])).toEqual([image("BBBBBBBB")]);
+  expect(history[0].content).toBe("preview");
+  expect(receipts[1]).toMatchObject({ images: 1, droppedImages: 1 });
+  expect(outcome).toMatchObject({ kind: "spoke", images: { unsent: [
+    { source: "tool", toolCallId: "overflow", index: 2, reason: "too-large" },
+  ] } });
 });
