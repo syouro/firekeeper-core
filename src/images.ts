@@ -4,7 +4,8 @@ import { affix } from "./slots.js";
 import type { ContentPart, ImagePart, ImagePolicy, Message, MessageContent, ModelPort, PromptResolver, TextPart, UnsentImage, UnsentReason, VisionProbeResult } from "./types.js";
 
 // 本地契约（切片 25「容量与格式」）；服务商更严时照常按模型错误处理。
-export const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
+const allowedMediaTypes: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
+export const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(allowedMediaTypes);
 export const MAX_IMAGE_BASE64 = 10 * 1024 * 1024;
 export const MAX_USER_IMAGES = 4;
 export const MAX_TOOL_IMAGES = 4;
@@ -14,40 +15,57 @@ export const MAX_TURN_BASE64 = 20 * 1024 * 1024;
 export interface ImageBudget { used: number; exhausted: boolean }
 export const newBudget = (): ImageBudget => ({ used: 0, exhausted: false });
 
-type PreviewImage = ImagePart & { data: string };
+type Preview = { image: ImagePart & { data: string }; status: "sent" | "no-vision" | "too-large" };
+type Candidate = Preview | { reason: UnsentReason };
+
+function readPreview(part: unknown, allowGif: boolean): Candidate {
+  if (!isRecord(part) || part.type !== "image" || typeof part.mediaType !== "string"
+    || part.unsent !== undefined || part.bytes !== undefined || typeof part.data !== "string"
+    || !(allowedMediaTypes.has(part.mediaType) || (allowGif && part.mediaType === "image/gif"))) {
+    return { reason: "invalid" };
+  }
+  const reason = dataProblem(part.data);
+  if (reason) return { reason };
+  return { image: { type: "image", mediaType: part.mediaType, data: part.data }, status: "too-large" };
+}
 
 // 预览只用普通图没占的额度；每次投影与持久化分别计算。
 export class TurnImagePreviews {
-  private readonly byReceipt = new Map<Message, { images: PreviewImage[]; keep: boolean }>();
+  private readonly byReceipt = new Map<Message, { images: Candidate[]; keep: boolean }>();
 
   constructor(private readonly budget: ImageBudget, private readonly allowGif = false) {}
 
   add(receipt: Message, candidates: readonly unknown[], keep: boolean): void {
-    const images: PreviewImage[] = [];
-    for (const part of candidates) {
-      if (!isRecord(part) || part.type !== "image" || typeof part.mediaType !== "string"
-        || part.unsent !== undefined || part.bytes !== undefined
-        || typeof part.data !== "string" || dataProblem(part.data)) continue;
-      if (!IMAGE_MEDIA_TYPES.has(part.mediaType) && !(this.allowGif && !keep && part.mediaType === "image/gif")) continue;
-      images.push({ type: "image", mediaType: part.mediaType, data: part.data });
-    }
+    const images = Array.from(candidates, part => readPreview(part, this.allowGif && !keep));
     if (images.length) this.byReceipt.set(receipt, { images, keep });
   }
 
-  merge(rows: Message[], retain: boolean, originalLastReceipt?: Message): Message[] {
+  unsent(receipt: Message): UnsentImage[] {
+    const result: UnsentImage[] = [];
+    this.byReceipt.get(receipt)?.images.forEach((candidate, index) => {
+      const reason = "reason" in candidate ? candidate.reason : candidate.status;
+      if (reason !== "sent") result.push({ source: "tool", toolCallId: receipt.toolCallId, index: index + 1, reason });
+    });
+    return result;
+  }
+
+  // 没有请求时仅合并要保留的图片，不改变本回合的送达记录。
+  merge(rows: Message[], request?: {
+    selected: Preview[]; attach: boolean; originalLastReceipt?: Message;
+  }): Message[] {
     if (!this.byReceipt.size || this.budget.exhausted) return rows;
     let remaining = MAX_TURN_BASE64 - this.budget.used;
     return rows.map((message, index) => {
       // 达到工具轮上限时，最后一条回执的文字已加过提示，仍按原对象查。
-      const original = index === rows.length - 1 ? originalLastReceipt ?? message : message;
+      const original = index === rows.length - 1 ? request?.originalLastReceipt ?? message : message;
       const preview = this.byReceipt.get(original);
-      if (!preview || (retain && !preview.keep) || typeof message.content !== "string") return message;
+      if (!preview || (!request && !preview.keep) || typeof message.content !== "string") return message;
       const content: ContentPart[] = [{ type: "text", text: message.content }];
-      for (const image of preview.images) {
-        const size = image.data.length;
-        if (size > remaining) continue;
-        remaining -= size;
-        content.push(image);
+      for (const candidate of preview.images) {
+        if ("reason" in candidate || candidate.image.data.length > remaining) continue;
+        remaining -= candidate.image.data.length;
+        request?.selected.push(candidate);
+        if (!request || request.attach) content.push(candidate.image);
       }
       return content.length > 1 ? { ...message, content } : message;
     });
@@ -112,7 +130,7 @@ export function checkUserParts(parts: unknown, where: string, budget: ImageBudge
     }
     if (part.type !== "image") throw new Error(`${at}的类型不支持`);
     if (part.unsent !== undefined || part.bytes !== undefined) throw new Error(`${at}不能带 unsent 或 bytes，它们只由核写入`);
-    if (typeof part.mediaType !== "string" || !IMAGE_MEDIA_TYPES.has(part.mediaType)) throw new Error(`${at}的媒体类型不支持，只收 ${[...IMAGE_MEDIA_TYPES].join(" / ")}`);
+    if (typeof part.mediaType !== "string" || !allowedMediaTypes.has(part.mediaType)) throw new Error(`${at}的媒体类型不支持，只收 ${[...allowedMediaTypes].join(" / ")}`);
     const problem = dataProblem(part.data);
     if (problem === "invalid") throw new Error(`${at}的 data 不是合法的 base64`);
     if (problem === "too-large") throw new Error(`${at}超过单图上限 ${MAX_IMAGE_BASE64} 个 base64 字符`);
@@ -143,7 +161,7 @@ export function checkToolContent(content: unknown, budget: ImageBudget): Message
     images++;
     const mediaType = typeof part.mediaType === "string" ? part.mediaType.slice(0, 100) : "";
     const data = part.data;
-    let reason = part.unsent !== undefined || part.bytes !== undefined || !IMAGE_MEDIA_TYPES.has(mediaType) ? "invalid" as const : dataProblem(data);
+    let reason = part.unsent !== undefined || part.bytes !== undefined || !allowedMediaTypes.has(mediaType) ? "invalid" as const : dataProblem(data);
     if (!reason) {
       if (images > MAX_TOOL_IMAGES) reason = "too-large";
       else if (budget.exhausted || budget.used + (data as string).length > MAX_TURN_BASE64) { budget.exhausted = true; reason = "too-large"; }
@@ -166,8 +184,17 @@ export function textOf(content: MessageContent): string {
   return content.filter((part): part is TextPart => part.type === "text").map(part => part.text).join("\n\n");
 }
 
-export function imageCount(content: MessageContent): number {
-  return typeof content === "string" ? 0 : content.filter(part => part.type === "image").length;
+export function toolImageCounts(content: MessageContent): { images?: number; droppedImages?: number } {
+  if (typeof content === "string") return {};
+  let images = 0;
+  let droppedImages = 0;
+  for (const part of content) {
+    if (part.type !== "image") continue;
+    if (part.unsent === "invalid" || part.unsent === "too-large") droppedImages++;
+    else images++;
+  }
+  if (droppedImages) return { images, droppedImages };
+  return images ? { images } : {};
 }
 
 export function hasParts(messages: Message[]): boolean {
@@ -211,6 +238,7 @@ export interface Projected {
   messages: Message[];
   // 这次请求里以原图发出的本回合图片。
   sent: string[];
+  commitPreviews(): void;
 }
 
 // 每次尝试按所用端口重新投影；原数组不动，存储内容与模型所见分开。
@@ -219,9 +247,15 @@ export function project(
 ): Projected {
   const { start, policy, prompts } = input;
   const bare = policy.toolImageBatch === "images-only";
-  const messages = (vision || bare) && previews
-    ? previews.merge(input.messages, false, originalLastReceipt) : input.messages;
-  if (!hasParts(messages)) return { messages: messages.map(withoutElided), sent: [] };
+  const selected: Preview[] = [];
+  const messages = previews?.merge(input.messages, { selected, attach: vision || bare, originalLastReceipt }) ?? input.messages;
+  // 失败尝试不算送达。后续请求的预算变少或端口切换都不能抹去先前的成功。
+  const commitPreviews = () => {
+    for (const preview of selected) {
+      if (preview.status !== "sent") preview.status = vision ? "sent" : "no-vision";
+    }
+  };
+  if (!hasParts(messages)) return { messages: messages.map(withoutElided), sent: [], commitPreviews };
   let keepFrom = 0;
   if (vision && input.userImageOffload) {
     let remaining = input.userImageOffload.keepRecentUserTurns;
@@ -286,7 +320,7 @@ export function project(
     result.push({ ...message, content: tool || !parts.some(part => part.type === "image") ? textOf(parts) : parts });
   });
   flush();
-  return { messages: result.map(withoutElided), sent };
+  return { messages: result.map(withoutElided), sent, commitPreviews };
 }
 
 export function withoutElided(message: Message): Message {
@@ -296,10 +330,13 @@ export function withoutElided(message: Message): Message {
 }
 
 // 落库前定标：只有在出现过的所有成功请求里都没以原图发出，才记 no-vision。
-export function markUnsent(rows: Message[], base: number, sent: ReadonlySet<string>): { rows: Message[]; unsent: UnsentImage[] } {
+export function markUnsent(rows: Message[], base: number, sent: ReadonlySet<string>, previews?: TurnImagePreviews): { rows: Message[]; unsent: UnsentImage[] } {
   const unsent: UnsentImage[] = [];
   const marked = rows.map((message, offset) => {
-    if (typeof message.content === "string") return message;
+    if (typeof message.content === "string") {
+      if (previews) for (const item of previews.unsent(message)) unsent.push(item);
+      return message;
+    }
     const tool = message.role === "tool";
     let ordinal = 0;
     let changed = false;

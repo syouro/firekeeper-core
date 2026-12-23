@@ -35,7 +35,7 @@ import type { ContextSource, ModelSignatures, TurnDiagnostic } from "./types.js"
 import type { ExternalToolRequest, ExternalToolSpec } from "./types.js";
 import { interruptedRounds } from "./interrupted-rounds.js";
 import {
-  affixContent, appendText, checkImagePolicy, checkToolContent, checkUserParts, imageCount,
+  affixContent, appendText, checkImagePolicy, checkToolContent, checkUserParts, toolImageCounts,
   markUnsent, newBudget, project, runVisionProbe, textOf, TurnImagePreviews, type ImageBudget,
 } from "./images.js";
 
@@ -401,8 +401,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     const turnImages = () => {
       const first = markUnsent([input], history.length, sent);
       const tail = messages.slice(turnBase);
-      const rest = markUnsent(tail, turnBase, sent);
-      return { rows: [...first.rows, ...previews.merge(rest.rows, true)],
+      const rest = markUnsent(tail, turnBase, sent, previews);
+      return { rows: [...first.rows, ...previews.merge(rest.rows)],
         unsent: [...first.unsent, ...rest.unsent] };
     };
     const inputPayload = () => timeline.inputPayload(turnImages().rows[0], { prefix, suffix });
@@ -486,7 +486,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         const tail = messages.slice(turnBase);
         return forkView(forkDeps, event.conversation, options, {
           messages: [
-            ...(state.accepted ? [] : [input]), ...previews.merge(tail, true), ...placeholders,
+            ...(state.accepted ? [] : [input]), ...previews.merge(tail), ...placeholders,
           ],
           origin, affixes: { prefix, suffix }, seen: assembled.pending.seen,
         });
@@ -509,7 +509,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     const startedCalls = new Set<string>();
     state.interrupted = () => {
       const rows = interruptedRounds(messages.slice(turnBase), startedCalls, prompts, toolOutcomes);
-      return { rows: previews.merge(markUnsent(rows, turnBase, sent).rows, true),
+      return { rows: previews.merge(markUnsent(rows, turnBase, sent).rows),
         toolOutcomes: toolOutcomes && rows.map(message => toolOutcomes.get(message)) };
     };
     const allowEmptyReply = declared.allowEmptyReply && reply.to === "caller";
@@ -543,17 +543,16 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         }
       };
       // 成功的总是最后一次尝试：它的投影覆盖之前失败尝试的记录。
-      let attemptSent: string[] = [];
+      let projection: ReturnType<typeof project> | undefined;
       // 往轮自动卸载已在history完成；这里仅处理调用方明确标记，不能卸载本轮工具结果。
       const projectFor = offload ? elideToolMessages(modelMessages, prompts) : modelMessages;
       const prepare = (port: ModelPort) => {
         const vision = port.capabilities?.vision === true;
-        const projected = project(
+        projection = project(
           { messages: projectFor, start: history.length, policy: imagePolicy, prompts, userImageOffload, messageIds },
           vision, previews, originalLastReceipt,
         );
-        attemptSent = projected.sent;
-        return projected.messages;
+        return projection.messages;
       };
       for await (const chunk of turnModels.stream(
         { messages: projectFor, system, ...(cacheBreaks ? { cacheBreaks } : {}),
@@ -580,7 +579,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         stream.push(chunk);
       }
       event.signal?.throwIfAborted();
-      for (const key of attemptSent) sent.add(key);
+      projection?.commitPreviews();
+      for (const key of projection?.sent ?? []) sent.add(key);
       if (!calls.length) {
         if (allowEmptyReply && !content.trim()) content = "";
         const textSignatures = content && modelSignatures?.text
@@ -646,10 +646,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           previews.add(receipt, images, keep);
         }
         toolOutcomes?.set(receipt, result.isError ? "failed" : "succeeded");
-        const images = imageCount(toolContent);
         const displayParts = options?.stream && options.stream.includeToolStart && Array.isArray(toolContent)
           ? toolContent.map(part => part.type === "image" ? null : part.text) : undefined;
-        stream.push({ type: "tool_result", call, content: textOf(toolContent), ...(images ? { images } : {}),
+        stream.push({ type: "tool_result", call, content: textOf(toolContent), ...toolImageCounts(toolContent),
           ...(result.isError ? { isError: true } : {}), ...(displayParts ? { displayParts } : {}) });
       }
       if (ended) {

@@ -43,6 +43,6 @@ export type { LayoutItem, SlotGroupDeclaration } from "./types.js";
 export type { AuxiliaryRequest, AuxiliaryResult, AuxiliaryExecution, AuxiliaryExecutionStart, ConversationUsage, SummaryReader, SummaryLifecycle, CompressObserveContext, CompressNowOptions, CompressNowResult } from "./types.js";
 export type { OffloadConfig } from "./types.js";
 export type { UserImageOffloadConfig } from "./types.js";
-export { checkUserParts, MAX_TOOL_IMAGES, MAX_TURN_BASE64 } from "./images.js";
+export { checkUserParts, IMAGE_MEDIA_TYPES, MAX_IMAGE_BASE64, MAX_USER_IMAGES, MAX_TOOL_IMAGES, MAX_TURN_BASE64 } from "./images.js";
 export type { ToolAuxiliaryRequest, ToolAuxiliaryResult, ToolAuxiliaryBlockReason } from "./types.js";
 export type { ExternalToolRequest, ExternalToolSpec } from "./types.js";

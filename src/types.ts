@@ -1189,7 +1189,7 @@ export interface HookErrorInfo {
   // 机制收尾时 hook 是机制 id。
   at: "afterTurn" | "onSessionLoad" | "aroundTool" | "slot" | "onCompress" | "delivery" | "timer" | "scheduler"
     | "onModelAttempt" | "onModelError" | "onDelivered"
-    | "confirmer" | "inputContext" | "onClose" | "beforeConversationRemove" | "afterConversationRemove";
+    | "tool" | "confirmer" | "inputContext" | "onClose" | "beforeConversationRemove" | "afterConversationRemove";
   error: unknown;
   // 定时器错误带出运行身份与阶段，调用方不必解析文字或再次读库。
   timer?: TimerErrorContext;
@@ -1281,7 +1281,7 @@ export type TurnChunk = Exclude<ModelChunk, ModelMetadata> | ModelMetadata
   | { type: "input_accepted"; input: AcceptedInputRef }
   | { type: "tool_start"; call: ToolCall }
   // content 只含文字部分，图片只报张数；原图经 timeline 取。
-  | { type: "tool_result"; call: ToolCall; content: string; images?: number; isError?: boolean;
+  | { type: "tool_result"; call: ToolCall; content: string; images?: number; droppedImages?: number; isError?: boolean;
       displayParts?: (string | null)[] }
   | { type: "compress"; phase: "start" }
   | { type: "compress"; phase: "end"; ok: boolean }

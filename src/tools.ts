@@ -305,6 +305,11 @@ async function confirmAndExecute(
 ): Promise<ToolResult> {
   p.event.signal?.throwIfAborted();
   const { tool } = entry;
+  const toolFailure = (error: unknown): ToolResult => {
+    const content = errorText(error);
+    if (!p.event.signal?.aborted) report(p.onHookError, { at: "tool", hook: tool.name, error });
+    return failure(content);
+  };
   // next 里的新参数照样过动作检查。
   if (entry.actions) {
     const action = isRecord(args) ? args.action : undefined;
@@ -322,10 +327,11 @@ async function confirmAndExecute(
       p.onAuxiliaryBlocked?.(tool.name, reason);
       return failure(message);
     };
-    let confirmation: ToolConfirmation | undefined | "invalid";
-    try { confirmation = readConfirmation(tool.confirm(args)); }
-    catch (error) { return failure(errorText(error)); }
+    let raw: ToolConfirmation | undefined;
+    try { raw = tool.confirm(args); }
+    catch (error) { return toolFailure(error); }
     p.event.signal?.throwIfAborted();
+    const confirmation = readConfirmation(raw);
     if (confirmation === "invalid") return block("invalid", `工具 ${tool.name} 的确认声明不合法，本次操作未执行。`);
     if (confirmation) {
       const { describe, grantKey } = confirmation;
@@ -363,22 +369,21 @@ async function confirmAndExecute(
   p.event.signal?.throwIfAborted();
   const executionId = p.execution?.start({ ...call, args });
   executed.ran = true;
-  try {
-    const writes: SpokeWrite[] | undefined = p.spokeWrites ? [] : undefined;
-    const output = await executeTool(tool, args, p, writes);
-    const result = toolReceipt(output);
-    executed.end = result.end;
-    if (!result.isError && !result.end) {
-      executed.writes = writes;
-      executed.currentTurnImages = output.currentTurnImages;
-    }
-    if (executionId !== undefined) p.execution?.finish(executionId, "returned", result);
-    return result;
-  } catch (error) {
-    executed.writes = undefined;
+  const writes: SpokeWrite[] | undefined = p.spokeWrites ? [] : undefined;
+  let output: ToolResult;
+  try { output = await executeTool(tool, args, p, writes); }
+  catch (error) {
     if (executionId !== undefined) p.execution?.finish(executionId, "failed", { error: errorText(error) });
-    return failure(errorText(error));
+    return toolFailure(error);
   }
+  const result = toolReceipt(output);
+  executed.end = result.end;
+  if (!result.isError && !result.end) {
+    executed.writes = writes;
+    executed.currentTurnImages = output.currentTurnImages;
+  }
+  if (executionId !== undefined) p.execution?.finish(executionId, "returned", result);
+  return result;
 }
 
 function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed: ToolExecution) {
