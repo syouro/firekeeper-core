@@ -31,7 +31,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `error`. Update exhaustive handlers for `HookErrorInfo["at"]` and protect
   sensitive error data. Cancelled calls and returned `isError` results do
   not generate this notification. Host confirmation errors still use
-  `at: "confirmer"`.
+  `at: "confirmer"`. A tool returning a non-object also reports a TypeError
+  at `"tool"` and produces a failed receipt so the turn can continue.
 - Import `MAX_USER_IMAGES`, `MAX_IMAGE_BASE64` and an isolated
   `IMAGE_MEDIA_TYPES` snapshot from the package root.
 - Type declarations include English JSDoc. The [mechanism guide](docs/mechanisms.md)

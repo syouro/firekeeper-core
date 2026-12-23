@@ -234,9 +234,11 @@ function readResult(raw: unknown): ToolResult | undefined {
 
 function readConfirmation(raw: unknown): ToolConfirmation | undefined | "invalid" {
   if (raw === undefined) return undefined;
-  if (!isRecord(raw) || typeof raw.describe !== "string") return "invalid";
-  if (raw.grantKey !== undefined && (typeof raw.grantKey !== "string" || !raw.grantKey.trim())) return "invalid";
-  return raw as unknown as ToolConfirmation;
+  if (!isRecord(raw)) return "invalid";
+  const { describe, grantKey } = raw;
+  if (typeof describe !== "string") return "invalid";
+  if (grantKey !== undefined && (typeof grantKey !== "string" || !grantKey.trim())) return "invalid";
+  return { describe, grantKey };
 }
 
 const DECISIONS = new Set(["once", "always", "deny", "timeout", "interrupted", "undelivered"]);
@@ -327,11 +329,10 @@ async function confirmAndExecute(
       p.onAuxiliaryBlocked?.(tool.name, reason);
       return failure(message);
     };
-    let raw: ToolConfirmation | undefined;
-    try { raw = tool.confirm(args); }
+    let confirmation: ReturnType<typeof readConfirmation>;
+    try { confirmation = readConfirmation(tool.confirm(args)); }
     catch (error) { return toolFailure(error); }
     p.event.signal?.throwIfAborted();
-    const confirmation = readConfirmation(raw);
     if (confirmation === "invalid") return block("invalid", `Tool ${tool.name} returned an invalid confirmation declaration. The operation was not executed.`);
     if (confirmation) {
       const { describe, grantKey } = confirmation;
@@ -371,8 +372,10 @@ async function confirmAndExecute(
   executed.ran = true;
   const writes: SpokeWrite[] | undefined = p.spokeWrites ? [] : undefined;
   let output: ToolResult;
-  try { output = await executeTool(tool, args, p, writes); }
-  catch (error) {
+  try {
+    output = await executeTool(tool, args, p, writes);
+    if (!isRecord(output)) throw new TypeError(`Tool ${tool.name} returned an invalid result`);
+  } catch (error) {
     if (executionId !== undefined) p.execution?.finish(executionId, "failed", { error: errorText(error) });
     return toolFailure(error);
   }

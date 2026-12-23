@@ -3,7 +3,7 @@ import { SqliteStore } from "../src/adapters/sqlite.js";
 import { SystemClock } from "../src/clock.js";
 import {
   checkUserParts, createAgent, defineMechanism, IMAGE_MEDIA_TYPES, MAX_IMAGE_BASE64, MAX_TURN_BASE64,
-  MAX_USER_IMAGES, MAX_TOOL_IMAGES, ModelRequestError, type AgentManifest, type HookErrorInfo,
+  MAX_USER_IMAGES, MAX_TOOL_IMAGES, ModelRequestError, type AgentManifest, type HookDeclaration, type HookErrorInfo,
   type Message, type ModelPort, type ToolDefinition, type ToolResult, type TurnChunk, type TurnEvent,
 } from "../src/index.js";
 
@@ -18,7 +18,7 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 
 function setup(results: ToolResult[], options: {
   vision?: boolean; manifest?: AgentManifest; batches?: ReturnType<typeof call>[][];
-  tool?: Partial<ToolDefinition>; fallback?: boolean;
+  tool?: Partial<ToolDefinition>; hooks?: HookDeclaration[]; fallback?: boolean;
 } = {}) {
   const errors: HookErrorInfo[] = [];
   const requests: Message[][] = [];
@@ -26,6 +26,7 @@ function setup(results: ToolResult[], options: {
   const execute = vi.fn(async () => results.shift()!);
   const feature = defineMechanism({
     id: "demo", mount: () => ({
+      hooks: options.hooks,
       prompts: [{ key: "demo.show", title: "Show", purpose: "Test", level: "green", default: "Show", placeholders: [] }],
       tools: [{ name: "show", descriptionKey: "demo.show", turnKinds: ["chat"],
         parameters: { type: "object" }, execute, ...options.tool }],
@@ -35,7 +36,7 @@ function setup(results: ToolResult[], options: {
   const model: ModelPort = { capabilities, async *stream({ messages }) {
     requests.push(messages);
     const batch = batches.shift();
-    if (batch) for (const item of batch) yield { type: "tool_call", call: item };
+    if (batch?.length) for (const item of batch) yield { type: "tool_call", call: item };
     else if (options.fallback) throw new ModelRequestError("busy", { kind: "server" });
     else yield { type: "content", delta: "ok" };
   } };
@@ -63,7 +64,7 @@ function setup(results: ToolResult[], options: {
     const history = agent.timeline.list("demo", { kinds: ["tool"] }).map(row => row.message);
     return { outcome, receipts, history };
   }
-  return { send, requests, errors, execute, capabilities };
+  return { agent, send, requests, errors, execute, capabilities };
 }
 
 it("exports image limits without exposing the validator's mutable allowlist", () => {
@@ -183,4 +184,56 @@ it.each(["execute", "confirm"] as const)("does not report %s exceptions after ca
   const s = setup([], { tool: { [phase]: () => { controller.abort(); throw new Error("stopped"); } } });
   expect((await s.send({ signal: controller.signal })).outcome).toMatchObject({ kind: "failed", reason: "cancelled" });
   expect(s.errors).toEqual([]);
+});
+
+it.each([undefined, null, "plain text"])("recovers from a non-object result (%s)", async value => {
+  const s = setup([value as unknown as ToolResult]);
+  const { outcome, receipts } = await s.send();
+  expect(outcome.kind).toBe("spoke");
+  const content = "Tool show returned an invalid result";
+  expect(receipts).toMatchObject([{ isError: true, content }]);
+  expect(s.requests[1].at(-1)?.content).toBe(content);
+  expect(s.errors).toMatchObject([{ at: "tool", hook: "show", error: expect.any(TypeError) }]);
+});
+
+it.each([{}, { content: 5 }])("keeps malformed object content a mechanism failure (%j)", async value => {
+  const s = setup([value as unknown as ToolResult]);
+  expect((await s.send()).outcome).toMatchObject({ kind: "failed", reason: "mechanism" });
+  expect(s.errors).toEqual([]);
+});
+
+it("reports a throwing confirmation getter as a recoverable tool error", async () => {
+  const failure = new Error("description unavailable");
+  const s = setup([], { tool: { confirm: () => ({ get describe(): string { throw failure; } }) } });
+  const { outcome, receipts } = await s.send();
+  expect(outcome.kind).toBe("spoke");
+  expect(receipts).toMatchObject([{ isError: true, content: failure.message }]);
+  expect(s.errors).toMatchObject([{ at: "tool", hook: "show" }]);
+  expect(s.errors[0].error).toBe(failure);
+  expect(s.execute).not.toHaveBeenCalled();
+});
+
+it("finishes the auxiliary execution log when a tool returns no object", async () => {
+  const s = setup([], {
+    batches: [[], [], [call("bad")]],
+    manifest: {
+      turnKinds: { chat: { layout: { system: ["recap"] } } },
+      compress: { automatic: false, thresholdTokens: 100, keepRecentTurns: 1 },
+    },
+    hooks: [{
+      id: "demo.compress", at: "onCompress", kind: "gate", stage: "main",
+      async run(ctx) {
+        const result = await ctx.run({ turnKind: "chat", tools: ["show"],
+          messages: [{ role: "user", content: "summarize" }] });
+        return { content: result.content };
+      },
+    }],
+  });
+  for (const id of ["one", "two"]) expect((await s.send({ id })).outcome.kind).toBe("spoke");
+  const result = await s.agent.compress.now("demo");
+  expect(s.agent.compress.executions("demo")).toMatchObject([{
+    state: "failed", callId: "bad", toolName: "show", result: { error: "Tool show returned an invalid result" },
+  }]);
+  expect(result.ok).toBe(true);
+  expect(s.errors).toMatchObject([{ at: "tool", hook: "show" }]);
 });

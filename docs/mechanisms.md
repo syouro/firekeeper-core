@@ -341,6 +341,10 @@ sensitive even when a gate filters the receipt.
 
 ### Confirmation sequence
 
+Keep `tool.confirm` synchronous. An async function returns a Promise, which
+is an invalid confirmation declaration. A rejected Promise can also cause
+an unhandled rejection.
+
 1. The tool gate can stop the call or pass replacement arguments to `next`.
    The kernel checks the action again after a rewrite.
 2. `tool.confirm(args)` sees the effective arguments. Return `undefined` to
@@ -432,6 +436,9 @@ A later request dropping an already delivered image does not undo delivery.
 - Previews have the same per-image size limit and no four-image cap.
   Each request tries them in order with the remaining budget, skipping a
   large image if a later smaller one fits. Ordinary images take priority.
+  Once an ordinary image exceeds the turn budget, even small previews are
+  disabled for the rest of the turn. Previously delivered previews stay
+  out of `unsent` but are omitted from history even with `keep: true`.
   Rejected previews keep their original indices in `unsent`. They never
   create invalid placeholders in history.
 - Inline preview retention requires the **injected argument** `keep: true`.
