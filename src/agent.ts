@@ -1010,10 +1010,15 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           const state: TurnState = { all: [], start: 0 };
           let result: TurnOutcome;
           try {
-            const imagePolicy = imageSettings.snapshot();
-            finish = plugs.beginOperation?.({ kind: "turn", turnKind: event.turnKind });
-            if (turnDiagnostic) observeTurn({ phase: "started", ...diagnosticRef, source: event.source,
-              turnKind: event.turnKind, parentEventId: options?.diagnosticParentEventId ?? options?.retryOf });
+            let imagePolicy: Required<ImagePolicy>;
+            try {
+              imagePolicy = imageSettings.snapshot();
+              finish = plugs.beginOperation?.({ kind: "turn", turnKind: event.turnKind });
+            } finally {
+              // 出队即算开始。先取本轮快照，启动失败也要让 started 与 settled 成对。
+              if (turnDiagnostic) observeTurn({ phase: "started", ...diagnosticRef, source: event.source,
+                turnKind: event.turnKind, parentEventId: options?.diagnosticParentEventId ?? options?.retryOf });
+            }
             state.view = eventView(event);
             result = await run(event, stream, state, check, imagePolicy, options);
           } catch (error) {

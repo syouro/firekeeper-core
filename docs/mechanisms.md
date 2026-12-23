@@ -474,6 +474,15 @@ so compatible defaults can make them active again. The next successful
   previews, auxiliary work and delivery tracking. External `agent.tools.run`
   calls and manual `agent.compress.now` runs take their own snapshots at
   execution time.
+- Inside a tool, `agent.images.settings()` reads the latest settings.
+  If the host raises a limit mid-turn, the kernel can still drop extra
+  images under the turn's earlier limit. `ToolContext` does not expose
+  that snapshot. For an exact match, change limits between turns or have
+  the host capture the limits when the turn starts and share them with the tool.
+- If a slot with `refresh.mode: "snapshot"` includes limits in its prompt,
+  existing conversations can keep the old text. After a successful
+  `configure` or `reset`, call `agent.context.invalidateSlots(["photos.limits"])`
+  with the affected slot IDs so the next assembly reads them again.
 - Mechanism `timeline.append` validates new content blocks against the user
   limits at write time. Existing history remains readable. Lowering a limit
   does not trim or revalidate previously stored images.

@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { SqliteStore } from "../src/adapters/sqlite.js";
 import { FrozenClock } from "../src/clock.js";
-import { createAgent, defineMechanism, type TurnEvent, type TurnKindDeclaration } from "../src/index.js";
+import { createAgent, defineMechanism, type TurnDiagnostic, type TurnEvent, type TurnKindDeclaration } from "../src/index.js";
 
 const cases: [string, TurnKindDeclaration, boolean, boolean][] = [
   ["chat", {}, true, true],
@@ -69,4 +69,42 @@ it.each(["allowSpokeCommit", "allowDynamicFallback"])("启动时拒绝非布尔�
       model: { async *stream() {} }, clock: new FrozenClock(0), store,
     })).toThrow(key);
   } finally { store.close(); }
+});
+
+it.each(["reading image settings", "beginOperation"])("pairs turn diagnostics and closes the stream when %s fails", async phase => {
+  const store = new SqliteStore(":memory:");
+  const failure = new Error("startup failed");
+  const finish = vi.fn();
+  const diagnostics: TurnDiagnostic[] = [];
+  const beginOperation = vi.fn(() => finish);
+  if (phase === "beginOperation") beginOperation.mockImplementationOnce(() => { throw failure; });
+  const stream = vi.fn(async function* () { yield { type: "content" as const, delta: "ok" }; });
+  const agent = createAgent({ turnKinds: { chat: {} } }, {
+    store, clock: new FrozenClock(0), model: { stream },
+    onTurnDiagnostic: info => diagnostics.push(info), beginOperation,
+  });
+  try {
+    const event: TurnEvent = {
+      id: "first", conversation: "demo", turnKind: "chat", by: "user", source: "test",
+      input: { text: "hello" }, reply: { to: "inline" },
+    };
+    if (phase === "reading image settings") vi.spyOn(store, "readKv").mockImplementationOnce(() => { throw failure; });
+    const turn = agent.dispatch(event);
+    await expect(turn.outcome).resolves.toMatchObject({ kind: "failed", reason: "internal", error: failure.message });
+    const chunks = [];
+    for await (const chunk of turn.stream) chunks.push(chunk);
+    expect(chunks).toEqual([{ type: "done" }]);
+    expect(diagnostics).toMatchObject([
+      { phase: "started", eventId: "first", conversation: "demo", turnKind: "chat", source: "test" },
+      { phase: "settled", eventId: "first", conversation: "demo", outcome: "failed", reason: "internal" },
+    ]);
+    expect(agent.conversations.get("demo")).toBeUndefined();
+    expect(stream).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    expect((await agent.dispatch({ ...event, id: "second" }).outcome).kind).toBe("spoke");
+    expect(finish).toHaveBeenCalledOnce();
+  } finally {
+    await agent.close();
+    store.close();
+  }
 });

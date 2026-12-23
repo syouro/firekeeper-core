@@ -13,6 +13,15 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Use the current limits for preflight. Tightening them can block a retry
   without changing the accepted input or its digest.
 
+### Changed
+
+- If `beginOperation` throws during `agent.dispatch`, the turn's `outcome`
+  now resolves with a failure instead of rejecting. An ordinary startup
+  error produces `kind: "failed"` with `reason: "internal"`. The stream
+  closes after `done`, and turn diagnostics report `started` followed by
+  `settled` even if reading the image limits fails. Direct `agent.tools.run`
+  and `agent.compress.now` calls still reject on a `beginOperation` exception.
+
 ## [0.2.0] - 2026-12-22
 
 ### Changed
