@@ -4,6 +4,7 @@ import { copyLayoutItem, isCacheBreak as isBreak } from "./slot-layout.js";
 import type { ContextSource, LayoutItem } from "./types.js";
 import type { AgentStore, CacheBreak, Clock, ContextLedgerEntry, ContextLedgerRow, HookErrorInfo, MountContext, PromptResolver, SlotDeclaration, SlotRefresh, TurnEventView, TurnKindDeclaration } from "./types.js";
 
+/** Mark an allowed system prompt split for adapters with explicit cache controls. */
 export const CACHE_BREAK: CacheBreak = Object.freeze({ cacheBreak: true as const });
 
 type Area = "system" | "prefix" | "suffix";

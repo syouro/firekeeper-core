@@ -6,6 +6,7 @@ type LifecycleHooks = {
   [At in LifecycleHookAt]: { owner: string; run: NonNullable<Mounted<unknown>[At]> }[];
 };
 
+/** Declare a mechanism with typed exports. Register dependencies before consumers in the manifest. */
 export function defineMechanism<E = undefined>(definition: {
   id: string;
   needs?: Mechanism<unknown>[];

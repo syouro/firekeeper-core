@@ -5,6 +5,7 @@ import type { AcceptedInputRef, AcceptedInputRow, Agent, AgentStore, TimelineEnt
 import type { Timeline } from "./timeline.js";
 
 // 引用由调用方从核或已保存的证据取得；这里只比对现读身份，不替代来源可信性或访问权限判断。
+/** Check a timeline entry against a trusted accepted-input reference and conversation. */
 export function matchesAcceptedInput(
   entry: TimelineEntry | undefined,
   reference: Readonly<AcceptedInputRef>,
@@ -16,6 +17,7 @@ export function matchesAcceptedInput(
     && entry.origin?.by === "user" && entry.origin.event === reference.id;
 }
 
+/** Compute the versioned digest used to check an accepted input on retry. */
 export function inputDigest(input: TurnEvent["input"]): string {
   const parts = input.attachments === undefined ? [] : checkUserParts(input.attachments, "附件");
   const canonical = ["firekeeper.input.v1", input.text, parts.map(part => part.type === "text"

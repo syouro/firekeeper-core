@@ -1,30 +1,36 @@
+/** A model request to call a tool. The id connects the call to its receipt. */
 export interface ToolCall {
   id: string;
   name: string;
   args: unknown;
-  // 参数不是合法 JSON 时由适配器标出，核不执行工具，把错误交回模型修正。
+  /** Malformed JSON reported by the adapter. The kernel returns a correction prompt without executing the tool. */
   invalidArgs?: { raw: string; error: string };
 }
 
-// 切片 25：纯文字仍是字符串；带图片或附件时是内容块数组。
+/** A text block with an optional note retained in storage. */
 export interface TextPart { type: "text"; text: string; note?: string }
+/** A base64 image or a placeholder describing a withheld image. */
 export interface ImagePart {
   type: "image";
-  // 用户附件只收 png / jpeg / webp；工具交回的非法类型原样记下，供说明文案用。
+  /** User input accepts PNG, JPEG and WebP. Invalid tool types can appear on placeholders. */
   mediaType: string;
-  // 纯 base64，不带 data: 前缀；unsent 为 invalid / too-large 时省略。
+  /** Raw base64 without a data URL prefix. Omitted for invalid or oversized images. */
   data?: string;
-  // 省略 data 时记 base64 长度。
+  /** Base64 character count when data is omitted. */
   bytes?: number;
-  // 只由核写入：本回合没有交给模型。
+  /** Set by the kernel when no successful request carried the image. */
   unsent?: UnsentReason;
 }
+/** A single block in a multimodal message. */
 export type ContentPart = TextPart | ImagePart;
+/** Plain text or an ordered sequence of blocks. */
 export type MessageContent = string | ContentPart[];
+/** Why an image was absent from successful requests. */
 export type UnsentReason = "no-vision" | "invalid" | "too-large";
-// index 是该图在所在消息里的序号，从 1 起。
+/** The index is one-based within the original message or preview list, including rejected images. */
 export interface UnsentImage { source: "user" | "tool"; toolCallId?: string; index: number; reason: UnsentReason }
 
+/** A conversation message as stored or projected for a model. */
 export interface Message {
   role: "user" | "assistant" | "tool";
   content: MessageContent;
@@ -32,23 +38,25 @@ export interface Message {
   modelSignatures?: ModelSignatures;
   toolCalls?: ToolCall[];
   toolCallId?: string;
-  // 与 Hearth 三态同义：省略为自动，false 为留，true 为卸；本片只写 false。发给端口前去掉。
+  /** Omit for automatic handling, use false to keep or true to elide. Removed before model dispatch. */
   elided?: boolean;
 }
 
+/** The tool name, rendered description and parameter schema exposed to a model. */
 export interface ToolSpec {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
 }
 
+/** Token counts reported by a model for a request. */
 export interface ModelUsage {
   inputTokens: number;
   outputTokens: number;
   cacheHitTokens?: number;
 }
 
-// 适配器只在相同请求范围内回送，核将它与生成它的 assistant 行一起保存。
+/** Stored with the assistant response. Adapters replay signatures only within the same provider scope. */
 export interface ModelSignatures {
   scope: string;
   text?: string;
@@ -57,18 +65,20 @@ export interface ModelSignatures {
 
 type ModelMetadata = { type: "metadata"; model: string; usage?: ModelUsage };
 
+/** A streamed delta, tool call or metadata report from a model port. */
 export type ModelChunk =
   | { type: "content" | "reasoning"; delta: string }
   | { type: "tool_call"; call: ToolCall }
   | (ModelMetadata & {
       modelSignatures?: ModelSignatures;
-      // 核在校验输出时消费，公开 metadata 不携带诊断。
+      /** Consumed during validation and omitted from public turn metadata. */
       responseDiagnostic?: { details: Readonly<ModelErrorDetails>; abnormal?: true };
     });
 
-// 由装配显式声明，核不按模型名猜；省略视为不能看图。
+/** Explicit port capabilities. Vision defaults to false regardless of the model name. */
 export interface ModelCapabilities { vision?: boolean }
 
+/** A span of assembled context and its origin. */
 export interface ContextSource {
   id: string;
   area: "system" | "prefix" | "suffix" | "reading";
@@ -76,10 +86,11 @@ export interface ContextSource {
   end: number;
   group?: string;
   message?: number;
-  // 仅供发送边界核对投影位置，不写入来源目录。
+  /** Temporary sample for checking offsets at submission time. */
   sample?: string;
 }
 
+/** Context and source spans for one model attempt, including retries. */
 export interface ContextAttempt {
   conversation: string;
   eventId: string;
@@ -93,6 +104,7 @@ export interface ContextAttempt {
   sources: readonly ContextSource[];
 }
 
+/** Notifications from the adapter as it submits and receives a request. Treat credentials as sensitive. */
 export interface TransportObserver {
   preparing(): void;
   submit(body: string | undefined, credential: string): void;
@@ -100,34 +112,42 @@ export interface TransportObserver {
   model(name: string): void;
 }
 
+/** Streaming model interface used for turns and compression. */
 export interface ModelPort {
   readonly capabilities?: ModelCapabilities;
   readonly diagnosticSelection?: Readonly<ModelSelectionDiagnostic>;
   stream(request: {
     messages: Message[];
     system?: string;
-    // system 里允许切缓存块的位置（字符下标，升序）；自动前缀缓存的适配器不用它。
+    /** Ascending character offsets where the adapter can split the system prompt for caching. */
     cacheBreaks?: number[];
     tools?: ToolSpec[];
     signal?: AbortSignal;
-    // 给端口选路由用；适配器不把它写进服务商请求。
+    /** Routing hint for the port. Omitted from provider payloads by the built-in adapters. */
     readonly turnKind?: string;
     readonly transportObserver?: TransportObserver;
-    // 服务端可能在流失败前已报告累计用量，不能等到成功 metadata 才记录。
+    /** Report cumulative usage even if the stream later fails. */
     readonly reportUsage?: (usage: ModelUsage, model: string) => void;
   }): AsyncIterable<ModelChunk>;
 }
 
+/** Limits for a logical request. Fallback needs an eligible backup and a retryable failure before output. */
 export interface ModelRetryPolicy {
+  /** Maximum primary attempts when retries are configured. Defaults to 2. */
   primaryAttempts?: 1 | 2;
+  /** Maximum backup attempts. Defaults to 0. */
   fallbackAttempts?: 0 | 1;
+  /** Default delay between attempts in milliseconds. Defaults to 1000. */
   retryDelayMs?: number;
+  /** Total delay budget in milliseconds. Defaults to 10000. */
   maxWaitMs?: number;
 }
 
+/** Classification used for retry decisions and error reporting. */
 export type ModelErrorKind = "network" | "timeout" | "rate-limit" | "server" | "interrupted"
   | "auth" | "quota" | "request" | "response" | "unknown";
 
+/** Provider and transport fields suitable for selective diagnostic reporting. */
 export interface ModelDiagnostic {
   provider?: "gemini" | "deepseek" | "openai-compatible";
   model?: string;
@@ -144,6 +164,7 @@ export interface ModelDiagnostic {
     | "stream-idle-timeout" | "stream-interrupted" | "invalid-response" | "unknown";
 }
 
+/** Structured failure information used by the retry policy. */
 export interface ModelErrorDetails {
   kind: ModelErrorKind;
   status?: number;
@@ -152,10 +173,12 @@ export interface ModelErrorDetails {
   diagnostic?: Readonly<ModelDiagnostic>;
 }
 
+/** The next attempt and delay, or the reason attempts stopped. */
 export type ModelRetryDecision =
   | { action: "retry" | "fallback"; nextAttempt: number; delayMs: number }
   | { action: "stop"; reason: "disabled" | "non-retryable" | "output-started" | "attempts-exhausted" | "wait-budget" };
 
+/** A response diagnostic linked to a specific request and attempt. */
 export interface ModelResponseDiagnosticInfo {
   eventId: string;
   conversation: string;
@@ -167,12 +190,14 @@ export interface ModelResponseDiagnosticInfo {
   turnKind?: string;
 }
 
+/** Host error notification with the original exception and the retry decision. */
 export interface ModelErrorInfo extends ModelResponseDiagnosticInfo {
   error: unknown;
   outputStarted: boolean;
   decision: ModelRetryDecision;
 }
 
+/** One completed attempt. Usage can be unavailable even after an attempt ends. */
 export interface ModelAttemptInfo extends Omit<ModelResponseDiagnosticInfo, "details"> {
   auxiliary: boolean;
   status: "succeeded" | "failed" | "cancelled";
@@ -181,45 +206,54 @@ export interface ModelAttemptInfo extends Omit<ModelResponseDiagnosticInfo, "det
   finishReason?: "length";
 }
 
+/** Millisecond clock and cancellable one-shot timers. */
 export interface Clock {
   now(): number;
-  // 到 at（毫秒时刻）调一次 fire；at 不晚于现在就尽快调。交回的函数取消它，重复调没有副作用。
-  // 进行中的请求可以要求等待期间保持进程存活；自定义时钟可忽略此选项。
+  /**
+   * Schedule fire once at the absolute time, or as soon as possible if overdue. Returns an idempotent cancel
+   * function. Custom clocks may ignore keepAlive.
+   */
   setTimer(at: number, fire: () => void, options?: { keepAlive?: boolean }): () => void;
 }
 
-// 机制看到的时间：只读，日历按清单的时区算。
+/** Read-only calendar operations in the agent time zone. */
 export interface TimeView {
   now(): number;
   readonly timezone: string;
-  // 本 agent 时区的日历日 "YYYY-MM-DD"。
+  /** Local calendar date in YYYY-MM-DD format. */
   dayKey(at?: number): string;
-  // 5 段 cron 在 from 之后（不含 from）的下一次；表达式不合法抛错。
+  /** Next five-field cron occurrence strictly after from. Throws for invalid expressions. */
   nextCron(expression: string, from?: number): number | undefined;
 }
 
+/** Choose an absolute timestamp, a fixed interval or a cron expression. */
 export type TimerSchedule =
-  // 一次性，跑完删掉。
+  /** Run once and delete after completion. */
   | { at: number }
-  // 间隔，毫秒。
+  /** Repeat at this interval in milliseconds. */
   | { every: number }
-  // 按清单时区。
+  /** Evaluate in the agent time zone. */
   | { cron: string };
 
-// 只在启动、重新生效时发现已过期才看；默认 at 补、every / cron 跳过。
+/**
+ * Recovery policy for overdue timers at startup or reactivation. One-shot timers catch up by default.
+ * Recurring timers skip.
+ */
 export type TimerMissed = "skip" | { catchUp: true; withinMs?: number };
 
+/** A persistent timer owned by one mechanism. */
 export interface TimerSpec {
-  // 本机制内唯一；同 key 再 set 就是替换。
+  /** Unique within the mechanism. Setting the same key replaces its schedule. */
   key: string;
-  // 本机制登记的处理函数 id。
+  /** Handler id registered by the owner. */
   handler: string;
   schedule: TimerSchedule;
-  // 必须能编码成 JSON，原样交给处理函数。
+  /** JSON-serializable data passed to the handler. */
   payload?: unknown;
   missed?: TimerMissed;
 }
 
+/** A stored schedule and its current eligibility to run. */
 export interface TimerInfo {
   owner: string;
   key: string;
@@ -229,43 +263,49 @@ export interface TimerInfo {
   missed: TimerMissed;
   nextAt: number;
   lastRunAt?: number;
-  // 调度运行、机制生效、处理函数在，且当前版本未因完成状态失败而暂停。
+  /** True when scheduling and the owner are enabled, the handler exists and this revision is eligible. */
   active: boolean;
 }
 
+/** Manage the current mechanism's timers after assembly. */
 export interface TimerHandle {
-  // 装配完成之后才能调；只能动本机制的定时器。
+  /** Create or replace a timer owned by this mechanism. */
   set(spec: TimerSpec): TimerInfo;
   get(key: string): TimerInfo | undefined;
   list(): TimerInfo[];
   cancel(key: string): void;
-  // 外层存储事务回滚后，按已提交的行重新挂钟，保留 nextAt 和调度错误。
+  /**
+   * Re-arm from committed rows after an outer transaction rolls back, preserving deadlines and scheduler
+   * errors.
+   */
   rearm(): void;
 }
 
+/** Timing, cancellation and agent operations available to a timer handler. */
 export interface TimerRunContext {
   prompts: PromptResolver;
   key: string;
   payload?: unknown;
-  // 本该到点的时刻。
+  /** Scheduled timestamp in milliseconds. */
   scheduledAt: number;
-  // 现在比它晚了多少毫秒。
+  /** Milliseconds since the scheduled timestamp. */
   late: number;
   time: TimeView;
   dispatch(event: TurnEvent, options?: DispatchOptions): TurnHandle;
-  // 复用 agent 的投递入口；关闭开始后返回拒绝的 Promise。
+  /** Post through the agent delivery queue. New posts reject once shutdown starts. */
   delivery: { post(item: DeliveryPost): Promise<Delivered> };
-  // agent.close() 时触发。
+  /** Aborted when the agent closes. */
   signal: AbortSignal;
 }
 
+/** Register a handler for persisted schedules. */
 export interface TimerHandlerDeclaration {
-  // 以 `<机制 id>.` 开头。
+  /** Prefix the id with the mechanism id and a dot. */
   id: string;
   run(ctx: TimerRunContext): void | Promise<void>;
 }
 
-// 存储插头里的一行；schedule、payload、missed 是 JSON 文本，校验和编码在核里做。
+/** Storage representation of a timer. Schedule, payload and recovery policy use JSON text. */
 export interface TimerRow {
   owner: string;
   key: string;
@@ -275,66 +315,76 @@ export interface TimerRow {
   missed: string;
   nextAt: number;
   lastRunAt?: number;
-  // set 一次加一：处理函数改过自己这一条时，核跑完不覆盖。
+  /** Incremented on each set so completion cannot replace a newer schedule. */
   revision: number;
   createdAt: number;
   updatedAt: number;
 }
 
+/** A scalar parameter or result supported by the SQL port. */
 export type SqlValue = string | number | bigint | Buffer | null;
+/** A query result keyed by column name. */
 export type SqlRow = Record<string, SqlValue>;
 
-// 第一阶段只有 SQLite：同步，和 better-sqlite3 对齐。
+/** Synchronous SQL operations compatible with better-sqlite3. */
 export interface SqlHandle {
   exec(sql: string): void;
   run(sql: string, ...params: SqlValue[]): { changes: number; lastInsertRowid: number | bigint };
   get(sql: string, ...params: SqlValue[]): SqlRow | undefined;
   all(sql: string, ...params: SqlValue[]): SqlRow[];
-  // 嵌套调用走 savepoint。
+  /** Nested transactions use savepoints. */
   transaction<T>(fn: () => T): T;
 }
 
+/** A database schema entry used to verify table ownership. */
 export interface SchemaObject {
   type: "table" | "index" | "trigger" | "view";
   name: string;
-  // 所属的表；索引、触发器归到它挂的表。
+  /** The owning table, including the target table of an index or trigger. */
   table: string;
   sql: string | null;
 }
 
+/** Namespace for a mechanism's persisted values. */
 export type KvSpace = "agent" | "session" | "secret";
+/** Address of a key within an owner and optional conversation. */
 export interface KvAddress { owner: string; key: string; conversation?: string }
 
+/** Stable speaker identity with display names captured at acceptance. */
 export interface Speaker {
   id: string;
   name?: string;
   previousName?: string;
 }
 
+/** Who initiated a stored message and through which channel. */
 export interface MessageOrigin {
   by: "user" | "self" | "system";
   source: string;
-  // 引起它的事件 id；回合外的写入可以没有。
+  /** Originating event id, optional for writes outside turns. */
   event?: string;
   speaker?: Speaker;
 }
 
+/** A message ready for insertion into the timeline. */
 export interface MessageRow {
   kind: string;
-  // Message 的 JSON；种类自己的字段在其中的 data 里。
+  /** JSON message payload, including kind-specific data. */
   payload: string;
   origin?: MessageOrigin;
   onceKey?: string;
-  // 不写 = 用 insertMessages 的 at；fork 复制行时保留原时间。
+  /** Defaults to the insertion timestamp. Forks preserve original times. */
   createdAt?: number;
 }
 
+/** A message row with its assigned id, conversation and timestamp. */
 export interface StoredRow extends MessageRow {
   id: number;
   conversation: string;
   createdAt: number;
 }
 
+/** Stable identity of an accepted user input across retry attempts. */
 export interface AcceptedInputRef {
   id: string;
   conversation: string;
@@ -342,6 +392,7 @@ export interface AcceptedInputRef {
   acceptedAt: number;
 }
 
+/** State of an accepted input and the last attempt to process it. */
 export interface AcceptedInputState {
   lastEventId: string;
   state: "active" | "spoke" | "silent" | "failed";
@@ -349,12 +400,14 @@ export interface AcceptedInputState {
   toolPipelineStarted: boolean;
 }
 
+/** Persisted input identity, retry checks and processing state. */
 export interface AcceptedInputRow extends AcceptedInputRef, AcceptedInputState {
   source: string;
   turnKind: string;
   inputDigest: string;
 }
 
+/** Conversation timestamps and optional fork provenance. */
 export interface ConversationRow {
   id: string;
   createdAt: number;
@@ -363,8 +416,9 @@ export interface ConversationRow {
   forkAt?: number;
 }
 
+/** Filters applied before limiting timeline rows. */
 export interface MessageFilter {
-  // 只要 id ≥ from 的行；压缩后载入历史从切点开始。
+  /** Include ids at or above this boundary, usually the active summary cutoff. */
   from?: number;
   kinds?: string[];
   excludeKinds?: string[];
@@ -373,24 +427,31 @@ export interface MessageFilter {
   after?: number;
 }
 
+/** Persistence port for one agent. Implementations must preserve transaction and ordering guarantees. */
 export interface AgentStore {
   getAgentId(): string;
   ensureConversation(id: string, at: number): void;
   hasConversation(id: string): boolean;
   conversation(id: string): ConversationRow | undefined;
-  // 当前agent的全部会话，createdAt升序，同值按id二进制升序；包含fork与临时会话。
+  /** All conversations, including forks, ordered by creation time then binary id. */
   listConversations(): ConversationRow[];
-  // id 已存在就抛错。
+  /** Create a conversation or throw if the id exists. */
   createConversation(row: ConversationRow): void;
-  // 消息、摘要、留痕、session KV 随外键级联。
+  /** Cascade deletion to messages, summaries, revisions and session values. */
   deleteConversation(id: string): void;
-  // 一个事务，同时更新会话的 updated_at；交回新行的 id。
+  /** Insert atomically, update the conversation timestamp and return assigned ids. */
   insertMessages(conversation: string, rows: MessageRow[], at: number): number[];
-  // 过滤在 LIMIT 之前；按 id 正序交回。有 after 时从锚点向新端取 N 条，否则取最近 N 条。
+  /**
+   * Filter before limiting and return ascending ids. With after, take the next rows. Otherwise take the latest
+   * rows.
+   */
   listMessages(conversation: string, filter?: MessageFilter): StoredRow[];
   messagesByIds(conversation: string, ids: number[]): StoredRow[];
   messageByOnceKey(onceKey: string): StoredRow | undefined;
-  // id 最大的那一行；不写 conversation = 全库，也就是这个 agent 的所有会话。kinds 为空交回 undefined。
+  /**
+   * Return the highest matching id across the selected conversation or the entire store. Empty kinds match
+   * nothing.
+   */
   latestMessage(filter: { conversation?: string; kinds: string[] }): StoredRow | undefined;
   updateKind(conversation: string, ids: number[], kind: string): void;
   acceptedInput(conversation: string, id: string): AcceptedInputRow | undefined;
@@ -401,26 +462,26 @@ export interface AgentStore {
   expireRetryForMessage(conversation: string, id: number): void;
 
   readonly sql: SqlHandle;
-  // 核自己的表，机制不能声明、不能动。
+  /** Tables reserved for the kernel. */
   readonly kernelTables: readonly string[];
-  // 表归属校验用；sqlite_* 内部对象不交回。
+  /** Schema objects for ownership checks, excluding SQLite system objects. */
   schemaObjects(): SchemaObject[];
   appliedMigrations(owner: string): string[];
   recordMigration(owner: string, id: string): void;
 
-  // 值已是 JSON 文本（secret 为原文），校验和编码在核里做。
+  /** Values use JSON text except for raw secrets. */
   readKv(space: KvSpace, at: KvAddress): string | undefined;
   writeKv(space: KvSpace, at: KvAddress, value: string, now: number): void;
   deleteKv(space: KvSpace, at: KvAddress): void;
   kvConversations(owner: string, key: string): string[];
 
-  // 工具放行表，核独有。
+  /** Persistent tool approvals. */
   listToolPermits(): ToolPermit[];
-  // 已有就不动。
+  /** Keep the existing approval if present. */
   addToolPermit(permit: ToolPermit): void;
   removeToolPermit(tool: string, key: string): void;
 
-  // 压缩摘要，核独有；覆盖前把现行那一行归档进 summary_revisions。
+  /** Read the current summary. Replacements archive the previous revision. */
   loadSummary(conversation: string): ConversationSummary | undefined;
   saveSummary(conversation: string, summary: ConversationSummary): void;
   deleteSummary(conversation: string, revisions: boolean): void;
@@ -430,59 +491,66 @@ export interface AgentStore {
   finishAuxiliaryExecution(id: number, state: "returned" | "failed", result: unknown, at: number): void;
   listAuxiliaryExecutions(conversation: string, options: { limit: number; before?: number }): AuxiliaryExecution[];
 
-  // 定时器表，核独有；主键（owner，key）。
+  /** Persistent timers keyed by owner and key. */
   listTimers(): TimerRow[];
   timer(owner: string, key: string): TimerRow | undefined;
-  // 已有就整行替换。
+  /** Replace the entire row on conflict. */
   putTimer(row: TimerRow): void;
   deleteTimer(owner: string, key: string): void;
 
   close(): void;
 }
 
+/** An ordered schema or data change owned by a mechanism. */
 export interface Migration {
-  // 本机制内唯一，如 "001"。
+  /** Unique migration id within this mechanism. */
   id: string;
-  // 函数而不是 SQL 字符串：数据迁移也要能写。
+  /** Run synchronous schema and data changes. */
   up(sql: SqlHandle): void;
 }
 
+/** Declared storage scope and category for a key. */
 export interface KvKeyDeclaration {
   category: "config" | "state" | "secret";
-  // secret 只能是 agent。
+  /** Secrets require agent scope. */
   scope: "agent" | "session";
 }
 
+/** Tables, ordered migrations and keys owned by one mechanism. */
 export interface MechanismStorage {
-  // 本机制拥有的表，全局唯一。
+  /** Table names must be unique across mechanisms. */
   tables?: string[];
-  // 顺序即执行顺序，只能在末尾追加。
+  /** Run in order. Append new migrations at the end. */
   migrations?: Migration[];
   keys?: Record<string, KvKeyDeclaration>;
 }
 
+/** Read and write declared state and configuration keys. */
 export interface KvHandle {
   get(key: string, conversation?: string): unknown;
   set(key: string, value: unknown, conversation?: string): void;
   delete(key: string, conversation?: string): void;
-  // 只用于 session 键：哪些会话存了这个键。
+  /** List conversations storing this session key. */
   conversations(key: string): string[];
 }
 
+/** Access the owner's declared secrets. */
 export interface SecretHandle {
   get(key: string): string | undefined;
   set(key: string, value: string): void;
   delete(key: string): void;
 }
 
+/** Storage handles scoped to the mounted mechanism. */
 export interface MechanismStorageHandle {
   sql: SqlHandle;
-  // 只认本机制声明的 config / state 键。
+  /** Only declared configuration and state keys are available. */
   kv: KvHandle;
-  // 只认本机制声明的 secret 键。
+  /** Only declared secret keys are available. */
   secrets: SecretHandle;
 }
 
+/** A named prompt template, its variables and display metadata. */
 export interface PromptEntry {
   key: string;
   title: string;
@@ -492,37 +560,46 @@ export interface PromptEntry {
   default: string;
 }
 
+/** Resolve effective templates and substitute declared variables. */
 export interface PromptResolver {
   has(key: string): boolean;
   get(key: string, variables?: Record<string, string | number>): string;
 }
 
+/** Services available while executing a tool. */
 export interface ToolContext {
   agentId: string;
   conversation: string;
   readonly acceptedInput?: Readonly<AcceptedInputRef>;
-  // 允许提交且输入已接纳时可以登记同库同步写入，只有本次调用和整条主回复都成功才提交。
+  /**
+   * Register a synchronous same-store write for a successful tool and committed spoken reply. Requires an
+   * eligible accepted input.
+   */
   onSpokeCommit?(write: (sql: SqlHandle) => undefined): void;
-  // 同一个工具在不同回合里可以有不同做法。
+  /** The turn kind that selected the tool. */
   turnKind: string;
   clock: Clock;
   prompts: PromptResolver;
   signal?: AbortSignal;
-  // 只在普通工具的 execute 期间可用；节点仍受当前回合的工具投影及限额约束。
+  /** Run a nested request during ordinary tool execution under the parent's grants and limits. */
   runAuxiliary?(request: ToolAuxiliaryRequest): Promise<ToolAuxiliaryResult>;
-  // 拷贝本回合到这次调用为止的视图，交回新会话；只能在 execute 期间调。
-  // 不进本会话的队列：在工具里调 agent.conversations.fork 分自己所在的会话会等自己跑完，死锁。
+  /**
+   * Fork through this call during execution. Awaiting agent.conversations.fork on the current conversation
+   * would deadlock.
+   */
   fork(options?: { id?: string }): ConversationInfo;
 }
 
+/** Conversation identity, timestamps and optional fork provenance. */
 export interface ConversationInfo {
   id: string;
   createdAt: number;
   updatedAt: number;
-  // 只作记录：从哪个会话分出、当时那边最后一条已落库的行。分支不再读父会话。
+  /** Parent id and last stored row at fork time. Subsequent changes are independent. */
   fork?: { from: string; at?: number };
 }
 
+/** Optional mechanism-owned record of why a turn ended silently. */
 export interface ToolEndRecord {
   kind: string;
   content: string;
@@ -530,138 +607,166 @@ export interface ToolEndRecord {
   includeReasoning?: true;
 }
 
+/** Text or media returned to the tool pipeline with optional retention and termination instructions. */
 export interface ToolResult {
-  // 块数组里的图片在工具管线之后校验，不合法的只标未送达。
+  /** Images are validated after the pipeline. Rejected tool images become placeholders. */
   content: MessageContent;
-  // 当轮视觉预览按顺序使用剩余额度；调用方显式 keep 时整组参与保留。
+  /**
+   * Preview candidates use the remaining budget in order on a plain text receipt. Only the injected keep
+   * argument requests retention.
+   */
   currentTurnImages?: { type: "image"; mediaType: string; data: string }[];
   isError?: boolean;
-  // 标“留”：图片不受 images.tool 策略影响，启用offload时正文也保留；落库为 elided: false。
+  /**
+   * Retain ordinary content across turns despite tool image or text offload policies. Does not retain
+   * previews.
+   */
   keep?: true;
-  // 结束这一轮：带出这次调用的那一轮工具调用整轮不落，同批后面的调用不再执行。
+  /** Stop the batch and discard its entire tool round from history. */
   end?: {
     kind: "silent";
     reason?: string;
-    // 核只复制普通 JSON 对象；形状由发起方定义。
+    /** Plain JSON object copied for the caller. */
     next?: Readonly<Record<string, unknown>>;
-    // 留痕一行，种类必须归工具所在机制；caller 回合不落。
+    /** Optional record owned by the tool's mechanism. Caller turns omit it. */
     record?: ToolEndRecord;
   };
 }
 
+/** Metadata for one action in a multi-action tool. */
 export interface ToolAction {
-  // 这个动作的一行说明，不带占位符。
+  /** Prompt key for a single line without placeholders. */
   descriptionKey: string;
-  // 只给这个动作用的参数；没有开放的动作用到时，从参数表里去掉。
+  /** Action-specific parameters. Hidden when no available action uses them. */
   params?: string[];
 }
 
+/** Approval details for a proposed operation. */
 export interface ToolConfirmation {
-  // 给人看的一句话。
+  /** Human-readable description of the operation. */
   describe: string;
-  // 「总是允许」的粒度；不写只能单次放行。
+  /** Persistent approval scope. Omit to allow one-time approval only. */
   grantKey?: string;
 }
 
+/** A tool registered by a mechanism. Validate business arguments before performing side effects. */
 export interface ToolDefinition {
   name: string;
-  // 取回类工具的内容仅在当前回合可用，禁止自动添加 keep 参数。
+  /** Prevent injection of the offload keep parameter. */
   disableKeepParameter?: true;
-  // 有 actions 时文案必须恰好有 {{actions}} 一个占位符，核按开放的动作逐行填进去。
+  /** Multi-action descriptions must use only the {{actions}} placeholder. */
   descriptionKey: string;
-  // 普通工具在生成启动投影时用这些值填充文案。
+  /** Values for rendering an ordinary tool description at assembly. */
   descriptionVariables?: Readonly<Record<string, string | number>>;
+  /** Model-facing schema. The kernel does not perform general runtime schema validation. */
   parameters: Record<string, unknown>;
-  // 默认出现在哪些回合种类；空数组 = 只供借用。
+  /** Default turn kinds. An empty array requires explicit grants. */
   turnKinds: string[];
-  // 需要原入口的工具只参加普通回合，在入口快照上收窄投影。
+  /** Narrow availability from the event snapshot at the start of a turn. */
   available?(event: TurnEventView): boolean;
-  // 门面工具的动作；有它时 parameters.properties 里必须有 action。
+  /** Named actions require parameters.properties.action. */
   actions?: Record<string, ToolAction>;
-  // 不写 = 不用确认；交回 undefined = 这次不用确认。
+  /** Return undefined to proceed without confirmation. */
   confirm?(args: unknown): ToolConfirmation | undefined;
+  /**
+   * Return isError for an expected failure. Exceptions are reported to the host and their messages become
+   * failed receipts.
+   */
   execute(args: unknown, context: ToolContext): Promise<ToolResult>;
 }
 
+/** Include or restrict a registered tool for a turn kind. */
 export interface ToolGrant {
-  // 任何机制登记的工具都行。
+  /** Name of a tool registered by any mechanism. */
   tool: string;
-  // 门面工具的动作子集；不写 = 全部动作。
+  /** Allowed subset of actions. Defaults to all actions. */
   actions?: string[];
-  // 本回合最多执行几次。
+  /** Per-turn call limit, counted after initial JSON and action checks and before gates. */
   limit?: number;
 }
 
+/** Tool access, context and optional capabilities for one turn kind. */
 export interface TurnKindDeclaration {
-  // 用户 inline 输入接纳后，允许工具登记主回复事务写入。默认仅 chat 开启。
+  /** Allow same-store reply writes for accepted inline user inputs. Defaults to true only for chat. */
   allowSpokeCommit?: boolean;
-  // 允许用户 inline 回合动态选择备用端口。默认 chat 和 group-chat 开启。
+  /** Allow dynamic backup selection for inline user inputs. Defaults to true for chat and group-chat. */
   allowDynamicFallback?: boolean;
-  // 只放行 caller 的空回复。
+  /** Permit empty replies only for caller turns. */
   allowEmptyReply?: true;
-  // 显式选择已登记的历史窗口视图；不选择时保持原读法。
+  /** Select a registered projection for history and the current input. */
   modelView?: string;
-  // 借用，或收窄默认就有的工具。
+  /** Borrow tools or narrow those available by default. */
   tools?: ToolGrant[];
-  // 覆盖清单顶层的 maxToolRounds。
+  /** Override the manifest's tool round limit. */
   maxToolRounds?: number;
-  // 不写 = 空布局：没有 system，只有历史和本轮输入。
+  /** Defaults to an empty layout with only history and the current input. */
   layout?: LayoutDeclaration;
 }
 
+/** A persistent approval for a tool and grant key. */
 export interface ToolPermit { tool: string; key: string; grantedAt: number }
 
+/** Approval request passed to the host before execution. */
 export interface ConfirmRequest {
-  // `${事件 id}:${调用 id}`
+  /** Combines the event and call ids for ordinary calls. Auxiliary requests use a unique id. */
   id: string;
   conversation: string;
   tool: string;
   describe: string;
   grantKey?: string;
-  // 工具内辅助执行没有普通工具流，确认器用有效参数的快照预览。
+  /** Effective arguments for previewing a tool auxiliary call. */
   call?: Readonly<ToolCallView>;
-  // 回合被打断时确认器应当马上交回 interrupted。
+  /** Return interrupted promptly when the signal aborts. */
   signal?: AbortSignal;
 }
+/** Host approval decision. Only deny withdraws tools for the rest of the turn. */
 export type ConfirmDecision = "once" | "always" | "deny" | "timeout" | "interrupted" | "undelivered";
+/** Host callback that resolves a request for approval. */
 export type ToolConfirmer = (request: ConfirmRequest) => Promise<ConfirmDecision>;
 
+/** Read-only view of the proposed tool call. */
 export interface ToolCallView { id: string; name: string; args: unknown }
 
+/** Attribution of a timeline message. */
 export type MessageAuthor = "user" | "agent" | "system";
 
-// wrap 的文案只能有 {{content}} 一个占位符。
+/** How a kind appears to the model. A wrap template uses only the {{content}} placeholder. */
 export type ModelReading =
   | { as: "raw" }
   | { as: "wrap"; promptKey: string }
   | { as: "exclude" }
   | AppendToUserReading;
 
+/** A timeline item before model-specific presentation changes. */
 export interface ModelViewItem {
   kind: string;
   message: Message;
   speaker?: Speaker;
 }
 
+/** Optional content and reasoning changes for one projected message. */
 export interface ModelViewPatch {
   content?: MessageContent;
   omitReasoning?: true;
 }
 
+/** Synchronous presentation rules selected by turn kind. */
 export interface ModelViewDeclaration {
   id: string;
-  // 纯同步、无IO：每条消息返回一个补丁，只改正文或去掉推理，不改变协议和图片序列。
+  /** Return one patch per message without I/O. Preserve the protocol and image sequence. */
   project(input: {
     messages: readonly ModelViewItem[];
     prompts: PromptResolver;
   }): readonly ModelViewPatch[];
 }
 
+/** Render related entries alongside the user input. */
 export interface AppendToUserReading {
   as: "appendToUser";
   render(entries: readonly TimelineEntry[], prompts: PromptResolver): string;
 }
 
+/** Accepted input and visible timeline supplied to a context resolver. */
 export interface InputContextInput {
   event: TurnEventView;
   acceptedInput: Readonly<AcceptedInputRef>;
@@ -671,12 +776,14 @@ export interface InputContextInput {
   signal?: AbortSignal;
 }
 
+/** A mechanism-owned entry to attach to an accepted input. */
 export interface InputContextItem {
   kind: string;
   content: string;
   data?: unknown;
 }
 
+/** Resolve additional context for selected turn kinds after input acceptance. */
 export interface InputContextDeclaration {
   id: string;
   turnKinds: string[];
@@ -687,116 +794,127 @@ export interface InputContextDeclaration {
   }): void | Promise<void>;
 }
 
+/** Declare a custom timeline kind and its model presentation. */
 export interface MessageKindDeclaration {
-  // 以 `<机制 id>.` 开头；user / assistant / tool 归核。
+  /** Prefix with the mechanism id and a dot. The kernel reserves user, assistant and tool. */
   id: string;
   author: MessageAuthor;
-  // 给模型时当谁说的；tool 只归核。
+  /** Role used for projection. Only the kernel can write tool messages. */
   role: "user" | "assistant";
-  // agent 看没看见，默认 true；false 时给模型看固定为排除。
+  /** Defaults to true. Unseen rows are excluded from model projection. */
   seen?: boolean;
-  // 默认 raw。
+  /** Defaults to raw. */
   model?: ModelReading;
-  // 目标的 role 必须相同。
+  /** Transition targets must have the same role. */
   becomes?: string[];
 }
 
+/** A decoded timeline row and its provenance. */
 export interface TimelineEntry {
   id: number;
   conversation: string;
   kind: string;
   message: Message;
   data?: unknown;
-  // kernel/003 之前的行没有。
+  /** Older rows may lack origin metadata. */
   origin?: MessageOrigin;
   onceKey?: string;
-  // 用户行随消息持久化的前后缀；message.content 仍是原文。
+  /** Persisted input affixes. The message retains its original content. */
   prefix?: string;
   suffix?: string;
   createdAt: number;
 }
 
+/** A mechanism-owned timeline write. */
 export interface TimelineWrite {
   kind: string;
-  // 块数组只给 role 为 user、读法为 raw 的种类。
+  /** Block arrays require a user role with raw reading. */
   content: MessageContent;
-  // 仅assistant角色允许；保存在既有payload中。
+  /** Reasoning can be stored only for assistant messages. */
   reasoningContent?: string;
   data?: unknown;
   origin: MessageOrigin;
-  // 全库唯一：同一个键最多落一次。
+  /** Unique across the store. Reusing the key prevents duplicate writes. */
   onceKey?: string;
 }
 
-// duplicate 是已有那一行的 id。
+/** A duplicate result identifies the previously stored row. */
 export type AppendResult = { id: number } | { duplicate: number };
 
+/** Paging and filters for timeline reads. */
 export interface TimelineListOptions {
   kinds?: string[];
   excludeKinds?: string[];
-  // 过滤之后取最近 N 条，按 id 正序交回。
+  /** Take the most recent matching rows and return them in ascending id order. */
   limit?: number;
-  // 只要 id 小于它的，用于翻页。
+  /** Include only ids below this cursor. */
   before?: number;
-  // 取 id 大于它的最早 limit 条，按 id 正序交回。
+  /** Take the first matching rows after this cursor in ascending id order. */
   after?: number;
 }
 
+/** Read-only access to stored conversation history. */
 export interface TimelineReader {
   get(conversation: string, messageId: number): TimelineEntry | undefined;
   list(conversation: string, options?: TimelineListOptions): TimelineEntry[];
-  // 全库按 onceKey 找；发起方在发事件之前自己查送达过没有。
+  /** Look up a delivery key across the entire store. */
   byOnceKey(onceKey: string): TimelineEntry | undefined;
 }
 
+/** Read history and append or transition mechanism-owned entries. */
 export interface TimelineHandle extends TimelineReader {
   append(conversation: string, entry: TimelineWrite): AppendResult;
-  // 一批行一起转到 to；有一行不合法就整批不动。
+  /** Transition all rows atomically. An invalid row prevents the entire change. */
   transition(conversation: string, ids: number[], to: string): void;
 }
 
+/** Services provided to a mechanism during assembly. */
 export interface MountContext {
   summaries: SummaryReader;
-  // mount 期间只能保存引用，装配完成后才能解析文案。
+  /** Save the resolver during mount and use it after assembly. */
   prompts: PromptResolver;
   agentId: string;
   clock: Clock;
   storage: MechanismStorageHandle;
-  // mount 期间只能读，写要等装配完成。
+  /** Writes are available only after assembly. */
   timeline: TimelineHandle;
-  // 只能 post 本机制的 oneShot 槽，装配完成之后才能用；content 为 undefined 就是撤掉。
+  /** Post to an owned one-shot slot after assembly. Pass undefined to withdraw the post. */
   slots: { post(conversation: string, slot: string, content: string | undefined): void };
-  // 只能读 needs 里声明过的机制；类型从传入的机制推出。
+  /** Access exports of a dependency listed in needs. */
   use<E>(mechanism: Mechanism<E>): E;
   time: TimeView;
-  // 装配完成之后才能用。
+  /** Use after assembly completes. */
   timers: TimerHandle;
 }
 
-// 钩子看得到信封，改不了。
+/** Read-only event envelope supplied to hooks. */
 export type TurnEventView = Readonly<Omit<TurnEvent, "signal">>;
 
+/** A gate can pass, drop or queue an incoming event. */
 export type GateResult =
   | undefined
   | { pass: true }
-  // 用户输入按这个种类落时间线；种类归 gate 所在机制、role 为 user。
+  /** Queue the input under a user-role kind owned by this gate's mechanism. */
   | { block: "queued"; kind: string }
   | { block: "dropped" };
 
+/** Automatic compression thresholds and summary bounds. */
 export interface CompressConfig {
   automatic?: boolean;
-  // 本会话上次模型请求报的 inputTokens 超过它就压缩。
+  /** Trigger when the last reported input token count exceeds this value. */
   thresholdTokens: number;
-  // 默认 6。
+  /** Number of recent user turns to retain. Defaults to 6. */
   keepRecentTurns?: number;
-  // 默认做法的摘要字数上限，默认 4000。
+  /** Default summarizer character limit. Defaults to 4000. */
   maxSummaryChars?: number;
 }
 
-// 生效的配置：清单默认值叠上外层改过的值。
+/** Effective settings after applying host overrides to the manifest defaults. */
 export interface CompressSettings { thresholdTokens: number; keepRecentTurns: number; maxSummaryChars: number; automatic: boolean }
 
+/** Most recent token counts and update time for a conversation. */
 export interface ConversationUsage extends ModelUsage { updatedAt: number }
+/** Identity and arguments captured before a compression tool runs. */
 export interface AuxiliaryExecutionStart {
   conversation: string;
   operationId: string;
@@ -807,21 +925,24 @@ export interface AuxiliaryExecutionStart {
   args: unknown;
   startedAt: number;
 }
+/** Recorded execution state and optional result for reconciliation. */
 export interface AuxiliaryExecution extends AuxiliaryExecutionStart {
   id: number;
   state: "started" | "returned" | "failed";
   result?: unknown;
   finishedAt?: number;
 }
+/** A separate model loop with an explicit tool list. */
 export interface AuxiliaryRequest {
   turnKind: string;
   system?: string;
   messages: Message[];
   tools: readonly string[];
   maxToolRounds?: number;
-  // 辅助回合专用的已登记收尾文案；不改变普通回合的默认提示。
+  /** Registered final-round prompt for this auxiliary request only. */
   roundsExhaustedKey?: string;
 }
+/** Terminal response and usage from an auxiliary loop. */
 export interface AuxiliaryResult {
   kind: "spoke" | "silent";
   content: string;
@@ -829,55 +950,65 @@ export interface AuxiliaryResult {
   model: string;
   usage?: ModelUsage;
 }
+/** An auxiliary request under the calling tool's turn kind and confirmation policy. */
 export interface ToolAuxiliaryRequest extends Omit<AuxiliaryRequest, "turnKind"> {
   confirmation: "inherit" | "unattended";
   signal?: AbortSignal;
 }
+/** Why a nested tool could not pass confirmation. */
 export type ToolAuxiliaryBlockReason = Exclude<ConfirmDecision, "once" | "always"> | "unattended" | "invalid";
+/** Auxiliary output or the first blocked confirmation. */
 export type ToolAuxiliaryResult = AuxiliaryResult | {
   kind: "confirmation-blocked";
   tool: string;
   reason: ToolAuxiliaryBlockReason;
 };
+/** Access to the active summary for a conversation. */
 export interface SummaryReader { get(conversation: string): Readonly<ConversationSummary> | undefined }
+/** Synchronous callbacks for copying or invalidating summary-related mechanism data. */
 export interface SummaryLifecycle {
   fork?(ctx: { from: string; to: string; source: Readonly<ConversationSummary>; target: Readonly<ConversationSummary> }): void;
   invalidate?(conversation: string, revisions: boolean): void;
 }
+/** Cancellation and progress callbacks for manual compression. */
 export interface CompressNowOptions {
   signal?: AbortSignal;
   onProgress?: (phase: "start" | "end", ok?: boolean) => void;
 }
+/** Whether manual compression committed a summary and why it may have stopped. */
 export interface CompressNowResult {
   ok: boolean;
   reason?: "not-configured" | "nothing-to-compress" | "failed";
   usage?: ModelUsage;
 }
 
+/** Active summary and the boundary of the uncompressed window. */
 export interface ConversationSummary {
-  // 摘要覆盖 id 小于它的行；载入历史从这一行开始。
+  /** Rows with smaller ids are summarized. History resumes at this id. */
   upto: number;
   content: string;
   updatedAt: number;
 }
 
+/** Inputs and model operations available to a compression hook. */
 export interface CompressContext {
   settings: Readonly<CompressSettings>;
   run(request: AuxiliaryRequest): Promise<AuxiliaryResult>;
-  // 与slice一一对应，content按offload及wrap/附件读法投影；entry仍是原文，不含前后缀。
+  /** Aligned with slice. Content reflects reading and offload rules while entries keep the original text. */
   material: { entry: TimelineEntry; speaker: MessageAuthor | "tool"; content: string }[];
   conversation: string;
   previous?: ConversationSummary;
-  // 这次要折叠的行，原文，按 id 正序；给模型看时排除的种类不在里面。
+  /** Original entries to fold in ascending id order, excluding hidden kinds. */
   slice: TimelineEntry[];
   upto: number;
   prompts: PromptResolver;
   clock: Clock;
   signal?: AbortSignal;
-  // 不带工具调一次模型，读完流交回文本；用量计进本回合。
+  /** Request a text response without tools and account for its usage. */
   complete(request: { system?: string; messages: Message[] }): Promise<{ content: string; reasoning?: string; model: string }>;
 }
 
+/** State available to observers after a summary commits. */
 export interface CompressObserveContext {
   conversation: string;
   summary: ConversationSummary;
@@ -885,48 +1016,60 @@ export interface CompressObserveContext {
   signal?: AbortSignal;
   complete: CompressContext["complete"];
   run: CompressContext["run"];
-  // 只有main同owner的observe有此能力，调用结束后失效。
+  /** Available to the main hook's owner only while this observer runs. */
   replaceSummary?: (next: CompressCommit & { content: string }) => void;
 }
 
-// 在写摘要的同一事务里执行：同步，只写本机制的存储。
+/** Synchronous write to mechanism storage inside the summary transaction. */
 export interface CompressCommit { commit?(): void }
+/** Cancel compression or schedule a write with the summary. */
 export type CompressBeforeResult = undefined | { cancel: true } | CompressCommit;
+/** Replacement summary and optional atomic write. */
 export type CompressMainResult = CompressCommit & { content: string };
 
-// id 以 `<机制 id>.` 开头。回合钩子必须列出 turnKinds，模型观察可省略。
+/**
+ * Prefix hook ids with the mechanism id and a dot. Turn hooks require turnKinds. Model observers may omit
+ * them.
+ */
 export type HookDeclaration =
-  // 模型观察同步触发，不等待 Promise。省略 turnKinds 时也接收没有回合种类的压缩请求。
+  /** Model observers run without awaiting promises. Omitting turnKinds includes compression requests. */
   | { id: string; at: "onModelAttempt"; kind: "observe"; turnKinds?: string[];
       run(info: Readonly<ModelAttemptInfo>): void | Promise<void> }
   | { id: string; at: "onModelError"; kind: "observe"; turnKinds?: string[];
       run(info: Readonly<Omit<ModelErrorInfo, "error">>): void | Promise<void> }
-  // deliver 和 delivery.post 落地后依次等待。后者没有回合种类。
+  /** Awaited in order after delivery. Direct posts have no turn kind. */
   | { id: string; at: "onDelivered"; kind: "observe";
       run(message: Readonly<DeliveredMessage>): void | Promise<void> }
   | { id: string; at: "beforeTurn"; kind: "gate"; turnKinds: string[];
       run(ctx: { event: TurnEventView; signal?: AbortSignal }): GateResult | Promise<GateResult> }
-  // 包住一次调用：不调 next 就是拦下；next(新参数) 是改参数；改返回值是改结果（不能改 end）。
+  /**
+   * Skip next to block, or call it once with optional replacement arguments. Preserve the result's end
+   * reference.
+   */
   | { id: string; at: "aroundTool"; kind: "gate"; turnKinds: string[];
       run(ctx: { event: TurnEventView; call: ToolCallView; signal?: AbortSignal; next(args?: unknown): Promise<ToolResult> }): ToolResult | Promise<ToolResult> }
-  // 每次调用都跑；ran 表示 execute 有没有真的跑。
+  /** Observe the result of each call. The ran flag indicates whether execution started. */
   | { id: string; at: "aroundTool"; kind: "observe"; turnKinds: string[];
       run(ctx: { event: TurnEventView; call: ToolCallView; result: ToolResult; ran: boolean }): void | Promise<void> }
   | { id: string; at: "afterTurn"; kind: "observe"; turnKinds: string[];
       run(ctx: { event: TurnEventView; outcome: TurnOutcome; messages: Message[] }): void | Promise<void> }
-  // 不是回合，不声明 turnKinds。
+  /** Session load hooks are independent of turn kinds. */
   | { id: string; at: "onSessionLoad"; kind: "observe";
       run(ctx: { conversation: string; created: boolean }): void | Promise<void> }
-  // 压缩属于会话，三段都不声明 turnKinds。前段：交回 { cancel: true } 或抛错就放弃这次压缩。
+  /**
+   * Compression hooks operate per conversation. A cancellation or exception in the before stage stops
+   * compression.
+   */
   | { id: string; at: "onCompress"; kind: "gate"; stage: "before";
       run(ctx: CompressContext): CompressBeforeResult | Promise<CompressBeforeResult> }
-  // 主段：全 agent 最多一个，有它就不跑核的默认做法；不列进 gateOrder。
+  /** At most one main hook can replace the summarizer. Omit it from gateOrder. */
   | { id: string; at: "onCompress"; kind: "gate"; stage: "main";
       run(ctx: CompressContext): CompressMainResult | Promise<CompressMainResult> }
-  // 后段：摘要落库之后。
+  /** Observe a committed summary. */
   | { id: string; at: "onCompress"; kind: "observe";
       run(ctx: CompressObserveContext): void | Promise<void> };
 
+/** Registrations, typed exports and lifecycle callbacks returned by mount. */
 export interface Mounted<E> {
   onClose?(): void | Promise<void>;
   beforeConversationRemove?(conversation: string): void | Promise<void>;
@@ -943,44 +1086,52 @@ export interface Mounted<E> {
   exports?: E;
 }
 
+/** When to obtain slot content and how long to retain it. */
 export type SlotRefresh =
-  // 冻结快照：本实例里这个会话第一次装配时取，之后冻结。
+  /** Cache per conversation until invalidation or a local day change. */
   | { mode: "snapshot" }
+  /** Fetch for each turn. */
   | { mode: "perTurn" }
-  // 随消息持久化：渲染一次，跟本轮用户输入行一起落。
+  /** Render once and persist alongside the user input. */
   | { mode: "persisted" }
-  // 基线同快照节奏进 system；变了在当轮前缀追加一次。
+  /** Freeze a system baseline and prepend a delta when the value changes. */
   | { mode: "baselineDelta" }
-  // 距这个会话上一行 ≥ gapMs 才取。
+  /** Read only after the configured gap since the previous row. */
   | { mode: "reentry"; gapMs: number }
-  // 机制 post 一条，下一次装配取出，落地后清。
+  /** Use a posted value once and clear it on commit. */
   | { mode: "oneShot" };
 
+/** Context available to a slot provider during assembly. */
 export interface SlotInput {
   conversation: string;
   turnKind: string;
-  // gate 留给本回合的内容按 event.id 取。
+  /** Use event.id to find data left by an earlier gate. */
   event: TurnEventView;
   prompts: PromptResolver;
   clock: Clock;
-  // 只有 reentry 有：距上一行多久。
+  /** Elapsed time since the last row, supplied for reentry slots. */
   gapMs?: number;
   signal?: AbortSignal;
 }
 
+/** A named source of system or input context. */
 export interface SlotDeclaration {
-  // 以 `<机制 id>.` 开头，全 agent 唯一；也是账本名和开关名。
+  /** Unique mechanism-prefixed id used in layouts, ledgers and switches. */
   id: string;
   refresh: SlotRefresh;
-  // 槽开关的等级；不写 = 所在机制运行开关的等级，机制没有开关时为 green。
+  /** Inherits the mechanism switch level, or green when absent. */
   switchLevel?: SwitchLevel;
-  // oneShot 不写；其余必须写。交回 undefined 或空白 = 这一轮没有内容。
-  // 单次装配内跨区域复用第一次成功结果（含空），保证基线与增量一致；失败不缓存，后续区域仍可重试。
+  /**
+   * Required except for oneShot. Blank or undefined means empty. Each assembly reuses successful reads across
+   * areas and may retry failures.
+   */
   provide?(input: SlotInput): string | undefined | Promise<string | undefined>;
 }
 
+/** An allowed system prompt split point for adapters with explicit caching. */
 export interface CacheBreak { readonly cacheBreak: true }
 
+/** A named group of slots with optional delimiters and a lead prompt. */
 export interface SlotGroupDeclaration {
   group: string;
   slots: string[];
@@ -989,107 +1140,127 @@ export interface SlotGroupDeclaration {
   leadKey?: string;
   separator?: string;
 }
+/** A slot id or a non-nested slot group. */
 export type LayoutItem = string | SlotGroupDeclaration;
 
+/** Ordered context areas for a turn kind. */
 export interface LayoutDeclaration {
-  // 以另一类回合的布局为底；写了的区域整个替换，没写的照底。
+  /** Inherit another turn kind's layout. Each supplied area replaces the entire inherited area. */
   extends?: string;
   system?: (LayoutItem | CacheBreak)[];
-  // 本轮用户输入之前、之后。
+  /** Content to prepend to this turn's input. */
   prefix?: LayoutItem[];
   suffix?: LayoutItem[];
 }
 
+/** The result of considering a slot during context assembly. */
 export interface ContextLedgerRow {
   slot: string;
   group?: string;
   area: "system" | "prefix" | "suffix";
   refresh: SlotRefresh["mode"];
-  // notDue：没到再入间隔，或没有 post；disabled：槽或所在机制关着，没有调 provide。
+  /** A disabled slot skips its provider. A missing post or short reentry gap yields notDue. */
   result: "included" | "empty" | "unchanged" | "notDue" | "error" | "disabled";
+  /** Text length in UTF-16 code units, useful for rough sizing. */
   chars?: number;
 }
 
+/** The most recent assembly record for a conversation. */
 export interface ContextLedgerEntry {
   at: number;
   event: string;
   turnKind: string;
   rows: ContextLedgerRow[];
   systemChars: number;
-  // 发给模型的消息条数（历史 + 本轮）。
+  /** Number of messages at assembly, including history and current input. */
   messages: number;
 }
 
+/** Confirmation level for changes to runtime availability. */
 export type SwitchLevel = "green" | "yellow" | "red";
 
-// 运行开关：热生效，数据保留；关 red 级要外层确认。
+/** A runtime switch preserves stored data. Disabling a red target requires confirmation. */
 export interface MechanismSwitch { default: boolean; level: SwitchLevel }
 
+/** Identifies a mechanism or slot switch. */
 export type SwitchTarget = { mechanism: string } | { slot: string };
 
+/** Configured and effective availability after dependency checks. */
 export interface SwitchState {
   target: SwitchTarget;
-  // 没有 = 没有自己的开关（没写 switch 的机制），不能设，只会因 needs 跟着关。
+  /** Absent for mechanisms without their own switch. Dependencies still apply. */
   level?: SwitchLevel;
   default: boolean;
-  // 自己的开关：外层设过的值，没设过就是默认。
+  /** Configured value or declared default. */
   on: boolean;
-  // 实际生效：自己开着，且所在机制、needs 里的机制都生效。
+  /** True only when the target, its owner and all required mechanisms are enabled. */
   effective: boolean;
 }
 
+/** A switch update or a request to confirm its effects. */
 export type SwitchResult =
   | { ok: true; changed: SwitchState[] }
-  // 这次会让 red 级的目标从生效变成不生效，没带 confirmed：没有写。
+  /** A red target would become inactive. No state was written. */
   | { ok: false; needsConfirm: SwitchState[] };
 
+/** A module with ordered dependencies, storage declarations and a mount function. */
 export interface Mechanism<E = undefined> {
   readonly id: string;
   readonly needs: Mechanism<unknown>[];
   readonly storage: MechanismStorage;
-  // 不写 = 没有运行开关，始终开着（仍跟随 needs）。
+  /** Omit for no independent switch. Dependencies can still disable the mechanism. */
   readonly switch?: MechanismSwitch;
-  // 只给面板看，不进上下文。
+  /** Display metadata excluded from model context. */
   readonly title?: string;
   readonly description?: string;
   mount(ctx: MountContext): Mounted<E>;
 }
 
+/** Static assembly configuration passed to createAgent. */
 export interface AgentManifest {
-  // 显式启用正文卸载与keep参数；省略保持旧行为。
+  /** Opt into tool receipt offload and injection of the keep argument. */
   offload?: OffloadConfig;
+  /** Omit to disable retries. An empty policy allows two primary attempts and no fallback. */
   modelRetry?: ModelRetryPolicy;
-  // 装配与 mount 的顺序。
+  /** Mount in the given order, dependencies first. */
   mechanisms?: Mechanism<unknown>[];
-  // 回合种类登记，键就是 TurnEvent.turnKind；没登记的种类不能 dispatch。
+  /** Registered names allowed in TurnEvent.turnKind. */
   turnKinds?: Record<string, TurnKindDeclaration>;
-  // beforeTurn、aroundTool 和 onCompress 的 before 段 gate 各列一次，aroundTool 由外到内。onCompress 的 main 段不列入。
+  /**
+   * List beforeTurn, aroundTool and compression before gates once each. Tool gates wrap from outermost to
+   * innermost.
+   */
   gateOrder?: string[];
   maxToolRounds?: number;
-  // 不写 = 不压缩；写了的值是配置的默认值，外层经 agent.compress 改。
+  /** Omit to disable compression. The host can override configured defaults via agent.compress. */
   compress?: CompressConfig;
-  // IANA 时区名；不写 = UTC。
+  /** IANA time zone. Defaults to UTC. */
   timezone?: string;
-  // 历史图片按来源投影；默认 user 为 all、tool 为 current-turn。
+  /** Project historical images by source. User images default to all and tool images to current-turn. */
   images?: ImagePolicy;
 }
 
+/** Rules for image projection, history and preview formats. */
 export interface ImagePolicy {
+  /** User image history policy. Defaults to all. */
   user?: "all" | "current-turn";
+  /** Tool image history policy. Defaults to current-turn. */
   tool?: "all" | "current-turn";
-  // 已经留下的 no-vision 是发送记录。显式选择时可在后续支持图片的请求重新使用原图。
+  /** Allow a later vision request to reuse user images marked no-vision. Defaults to false. */
   restoreUserNoVision?: boolean;
-  // images-only 按批发送裸图片并把预览扩到 caller 回合。省略时沿现有带标签桥接。
+  /** Use images-only for unlabeled batches and non-inline previews. Defaults to labeled. */
   toolImageBatch?: "labeled" | "images-only";
-  // 仅对当轮未要求持久化的工具预览开放 GIF。
+  /** Accept GIF only for previews without an explicit retention request. Defaults to false. */
   allowGifToolPreview?: boolean;
 }
 
+/** Policy for removing large tool receipts from later model requests. */
 export interface OffloadConfig {
-  // 默认500，严格大于才卸载；<=0关闭自动卸载，仍处理keep与显式标记。
+  /** Offload above this length, default 500. Nonpositive values disable automatic offload only. */
   autoMinChars?: number;
 }
 
+/** Event properties available when selecting model ports. */
 export interface TurnModelInput {
   by: TurnEvent["by"];
   source: string;
@@ -1098,19 +1269,24 @@ export interface TurnModelInput {
   replyTo: Reply["to"];
 }
 
+/** Properties supplied when overriding the round limit. */
 export type TurnMaxRoundsInput = Pick<TurnModelInput, "by" | "turnKind" | "replyTo">;
 
+/** Retain original images from the most recent user turns and substitute references for older ones. */
 export interface UserImageOffloadConfig { keepRecentUserTurns: number }
 
+/** Conversation and trigger for an independent compression model choice. */
 export interface CompressionModelInput {
   conversation: string;
   trigger: "automatic" | "manual";
 }
 
+/** A host-tracked turn or compression operation. */
 export type AgentOperation =
   | { kind: "turn"; turnKind: string }
   | { kind: "compress" };
 
+/** Model and preset metadata for host diagnostics. */
 export interface ModelSelectionDiagnostic {
   model?: string;
   presetId?: string;
@@ -1118,6 +1294,7 @@ export interface ModelSelectionDiagnostic {
   provider?: string;
 }
 
+/** Events describing turn progress and actual model selection. */
 export type TurnDiagnostic = { eventId: string; conversation: string } & (
   | { phase: "started"; source: string; turnKind: string; parentEventId?: string }
   | { phase: "accepted"; at: number }
@@ -1127,39 +1304,54 @@ export type TurnDiagnostic = { eventId: string; conversation: string } & (
       selection?: Readonly<ModelSelectionDiagnostic>; actualModel?: string }
 );
 
+/** Host-provided ports, routing policies and observation callbacks. */
 export interface AgentPlugs {
+  /** Select a history image policy based on the current turn and available tools. */
   readUserImageOffload?(input: Readonly<TurnModelInput & { tools: readonly string[] }>):
     UserImageOffloadConfig | false | undefined;
+  /** Default streaming model port. */
   model: ModelPort;
+  /** Override the tool-round ceiling for the current turn. */
   readMaxToolRounds?(input: Readonly<TurnMaxRoundsInput>): number | undefined;
+  /** Override the automatic receipt offload threshold. */
   readOffloadAutoMinChars?(): number | false | undefined;
+  /** Global backup for eligible requests without an explicitly selected primary. */
   fallbackModel?: ModelPort;
-  // 每次逻辑请求读取，覆盖 modelRetry。返回 undefined、抛错或设置损坏时只发一次主请求。
+  /**
+   * Replace modelRetry for each logical request. An absent, invalid or throwing result permits one primary
+   * attempt.
+   */
   readModelRetry?(): ModelRetryPolicy | undefined;
-  // 允许动态备用且策略开启回退时选一次。返回 undefined、主端口或抛错均禁用本次备用。
+  /** Choose a backup for eligible requests. Returning undefined, the primary or throwing disables fallback. */
   selectFallbackModel?(input: Readonly<TurnModelInput>): ModelPort | undefined;
-  // 回合出队后取一次。显式选择主端口时只允许选择器授权的备用端口。
+  /** Select once after dequeue. Returning a port excludes the global backup for this turn. */
   selectTurnModel?(input: Readonly<TurnModelInput>): ModelPort | undefined;
+  /** Choose the compression port independently of turn routing. */
   selectCompressionModel?(input: Readonly<CompressionModelInput>): ModelPort | undefined;
+  /** Observe request failures and the retry decision, including the raw exception. */
   onModelError?(info: ModelErrorInfo): void | Promise<void>;
-  // 每个 requestId + attempt 一条，包含已计入成功结局的请求。
+  /** One notification per request id and attempt, including usage also reflected in a successful outcome. */
   onModelAttempt?(info: Readonly<ModelAttemptInfo>): void | Promise<void>;
+  /** Receive classified metadata for a model response. */
   onModelResponseDiagnostic?(info: ModelResponseDiagnosticInfo): void | Promise<void>;
+  /** Inspect the projected request and optionally observe transport events. */
   onContextAttempt?(info: ContextAttempt): TransportObserver | undefined;
   onTurnDiagnostic?(info: Readonly<TurnDiagnostic>): void;
   store: AgentStore;
   clock: Clock;
-  // 装配层文案和宿主已校验的运行时覆盖。运行时端口只供可动态读取的文案键使用。
+  /** Static replacements for registered prompt templates. */
   promptOverrides?: Record<string, string>;
+  /** Read host-validated overrides for dynamically resolved prompts. */
   readPromptOverride?(key: string): string | undefined;
-  // 出队开始到落地及观察钩子收尾。宿主同步记账，并返回同步释放函数。
+  /** Begin tracking an operation and return a synchronous release callback for use after observers finish. */
   beginOperation?(operation: Readonly<AgentOperation>): () => void;
-  // 核没有日志端口：observe 钩子的错交给外层；没配就吞掉，回合照常。
+  /** Receive isolated errors, including raw tool exceptions. Reporter failures do not change the outcome. */
   onHookError?(info: HookErrorInfo): void;
-  // deliver 或 delivery.post 落地后先等待宿主，再依次等待机制观察者。出错交给 onHookError，不改结局。
+  /** Awaited after a delivery commits and before mechanism observers. Failures go to onHookError. */
   onDelivered?(message: DeliveredMessage): void | Promise<void>;
 }
 
+/** Timer identity, revision and failure phase for diagnostics. */
 export type TimerErrorContext = {
   owner: string;
   key: string;
@@ -1170,68 +1362,79 @@ export type TimerErrorContext = {
   | { phase: "completion"; handlerOutcome: "returned" | "threw"; pausedRevision: number }
 );
 
+/** Scheduling operation that failed and paused dispatch. */
 export interface SchedulerErrorContext {
   phase: "scan" | "arm" | "recover";
   paused: true;
 }
 
+/** Current scheduler state, with a failure phase when paused. */
 export type SchedulerStatus =
   | { state: "running" }
   | { state: "paused"; phase: SchedulerErrorContext["phase"] }
   | { state: "closed" };
 
+/** A failure reported to the host without replacing the operation's result. */
 export interface HookErrorInfo {
+  /**
+   * Tool name for tool and confirmer errors, handler id for timers, slot id for slots, or the failing hook or
+   * mechanism id.
+   */
   hook: string;
-  // slot 时 hook 是槽 id；onCompress 里不是钩子的错时是 "compress"。
-  // delivery 时 hook 是 "onDelivered"。
-  // confirmer 时 hook 是工具名。
-  // timer 时 hook 是处理函数 id。
-  // 机制收尾时 hook 是机制 id。
+  /**
+   * The tool phase covers confirm and execute exceptions. Host delivery failures use delivery and mechanism
+   * observers use onDelivered.
+   */
   at: "afterTurn" | "onSessionLoad" | "aroundTool" | "slot" | "onCompress" | "delivery" | "timer" | "scheduler"
     | "onModelAttempt" | "onModelError" | "onDelivered"
     | "tool" | "confirmer" | "inputContext" | "onClose" | "beforeConversationRemove" | "afterConversationRemove";
+  /** The original thrown value. Treat it as sensitive. */
   error: unknown;
-  // 定时器错误带出运行身份与阶段，调用方不必解析文字或再次读库。
+  /** Timer identity and phase for correlating a failure with its schedule. */
   timer?: TimerErrorContext;
   scheduler?: SchedulerErrorContext;
 }
 
+/** An incoming event, its input and reply destination. */
 export interface TurnEvent {
   id: string;
   by: "user" | "self" | "system";
   speaker?: Speaker;
   source: string;
-  // 非空；核目前只拿它筛钩子。
+  /** Nonempty name registered in the manifest. */
   turnKind: string;
   conversation: string;
-  // attachments 在前、text 在后；空数组视同没有。
+  /** Attachments precede text. An empty array is equivalent to omission. */
   input: { text: string; attachments?: ContentPart[] };
   reply: Reply;
   signal?: AbortSignal;
-  // 没有 = 无人值守：要确认的调用不执行。
+  /** Without a confirmer, calls requiring fresh approval are skipped. */
   confirmer?: ToolConfirmer;
 }
 
+/** Reject delivery if the user has supplied newer input. */
 export type DeliverGuard =
   | "none"
-  // dispatch 那一刻记下全库最近的用户行；落地时有更新的用户行就不发。
+  /** Compare the latest user row across the store with the row at dispatch. */
   | "since-wake"
-  // 本会话在这个时刻之后有用户行就不发；起点由发起方给。
+  /** Check this conversation for user input after the supplied time. */
   | { userSpokeSince: number };
 
+/** Controls which messages are stored and whether the host is notified. */
 export type Reply =
-  // 整轮落库。
+  /** Store the turn in the conversation. */
   | { to: "inline" }
-  // 不落库，交还发起方。
+  /** Return the response without storing the turn. */
   | { to: "caller" }
-  // 只落最后那条回复（核的 assistant），再通知出口。
+  /** Store the final assistant reply and notify the host. */
   | { to: "deliver"; guard?: DeliverGuard; onceKey?: string }
-  // 只落最后那条回复，按 kind 落，不通知出口；kind 已登记、role 为 assistant。
+  /** Store only the final reply under a registered assistant kind without delivery. */
   | { to: "record"; kind: string; guard?: DeliverGuard; onceKey?: string };
 
+/** The stored id or the reason delivery was skipped. */
 export type Delivered = { messageId: number } | { dropped: "stale" | "duplicate" };
 
-// 出口拿到的是一条已经落地的消息。
+/** A message that has committed before delivery callbacks begin. */
 export interface DeliveredMessage {
   conversation: string;
   messageId: number;
@@ -1240,10 +1443,11 @@ export interface DeliveredMessage {
   reasoning?: string;
   onceKey?: string;
   createdAt: number;
-  // 引起它的事件；delivery.post 没有 turnKind。
+  /** Triggering event. Direct posts have no turn kind. */
   event: { id: string; by: "user" | "self" | "system"; source: string; turnKind?: string };
 }
 
+/** Queue a host-supplied message without requesting a model response. */
 export interface DeliveryPost {
   id: string;
   by: "user" | "self" | "system";
@@ -1255,9 +1459,12 @@ export interface DeliveryPost {
   onceKey?: string;
 }
 
+/**
+ * Final turn result. A spoken or silent outcome includes images only when content or preview images were
+ * unsent.
+ */
 export type TurnOutcome = (
-  // deliver / record 才有 delivered。
-  // images 只在本回合有图片没交给模型时出现。
+  /** Delivery status is present for deliver and record destinations. */
   | { kind: "spoke"; text: string; model: string; reasoning?: string; usage?: ModelUsage; delivered?: Delivered; images?: { unsent: UnsentImage[] } }
   | {
     kind: "silent";
@@ -1268,57 +1475,77 @@ export type TurnOutcome = (
     usage?: ModelUsage;
     images?: { unsent: UnsentImage[] };
   }
-  // by 是拦下它的 gate 钩子的 id。
+  /** The by field identifies the gate that stopped the turn. */
   | { kind: "gated"; by: string; action: "queued" | "dropped" }
-  // error 是原来的错误文字；by 只在 mechanism 时有。
+  /** The error contains the original message. Mechanism failures may also identify their source. */
   | { kind: "failed"; reason: FailureReason; error: string; by?: { id: string; mechanism: string } }
 ) & { acceptedInput?: AcceptedInputRef };
 
-// 按「该谁处理」分：cancelled 调用方自己停的；invalid 信封写错；model 模型没给出可用回复；mechanism 机制代码出错；internal 兜底。
+/** Distinguishes cancellation, invalid input, model failure, mechanism failure and unexpected kernel errors. */
 export type FailureReason = "cancelled" | "invalid" | "model" | "mechanism" | "internal";
 
+/** Public stream of model output, tool receipts, compression and completion events. */
 export type TurnChunk = Exclude<ModelChunk, ModelMetadata> | ModelMetadata
   | { type: "input_accepted"; input: AcceptedInputRef }
   | { type: "tool_start"; call: ToolCall }
-  // content 只含文字部分，图片只报张数；原图经 timeline 取。
-  | { type: "tool_result"; call: ToolCall; content: string; images?: number; droppedImages?: number; isError?: boolean;
-      displayParts?: (string | null)[] }
+  /** Text and ordinary content image counts after validation. Preview delivery is tracked in the outcome. */
+  | {
+      type: "tool_result";
+      call: ToolCall;
+      content: string;
+      /** Validated content images. Zero if all were rejected. Absent for text-only results. */
+      images?: number;
+      /** Rejected content images, excluding previews and model capability decisions. Omitted when zero. */
+      droppedImages?: number;
+      isError?: boolean;
+      /** Text and null image placeholders in original block order when includeToolStart is enabled. */
+      displayParts?: (string | null)[];
+    }
   | { type: "compress"; phase: "start" }
   | { type: "compress"; phase: "end"; ok: boolean }
   | { type: "done" };
 
+/** Optional stream events and limits for unread chunks. */
 export interface TurnStreamOptions {
+  /** Include tool_start events and positional receipt display parts. */
   includeToolStart?: true;
+  /** Emit the accepted input reference when available. */
   includeAcceptedInput?: true;
-  // 未读分片数，默认 32768；按词流式的小分片约 32 字节，与 1 MiB 字节预算大致同时触发。必须是正的安全整数。
+  /** Maximum unread chunks. Defaults to 32768 and must be a positive safe integer. */
   maxBufferedChunks?: number;
-  // 未读分片的 UTF-8 JSON 字节预算，默认 1 MiB；必须是正的安全整数。
+  /** Maximum unread UTF-8 JSON bytes. Defaults to 1 MiB and must be a positive safe integer. */
   maxBufferedBytes?: number;
 }
 
+/** Options for one dispatch, including retry identity and streaming. */
 export interface DispatchOptions {
-  // 同库机制可在首次接纳用户行的事务中分配稳定身份并快照显示名。重试沿用原行。
+  /** Assign a stable speaker in the initial acceptance transaction. Retries reuse the stored row. */
   acceptSpeaker?: () => Speaker;
+  /** Store tool execution outcomes for inline receipts. */
   recordToolOutcomes?: true;
-  // 当前会话内首次接纳事件的 id；本次事件仍使用新 id。
+  /** Original accepted event id in the same conversation. Give this attempt a new event id. */
   retryOf?: string;
   diagnosticParentEventId?: string;
-  // false 只取结局，不缓冲；省略时默认开启有限缓冲。
+  /** Pass false for outcome only. Bounded buffering is enabled by default. */
   stream?: false | TurnStreamOptions;
 }
 
+/** Execution status recorded for a tool receipt, including interrupted calls. */
 export type StoredToolOutcome = "succeeded" | "failed" | "not_run" | "unknown";
 
+/** Independent access to the event stream and final outcome. */
 export interface TurnHandle {
-  // 单消费者；break / return 释放流但不取消回合；流失败后仍需等待 outcome。
+  /** Single consumer. Ending iteration releases the stream without cancelling the turn. Always await outcome. */
   stream: AsyncIterable<TurnChunk>;
   outcome: Promise<TurnOutcome>;
 }
 
+/** Tool schema exposed for a host-initiated call. */
 export interface ExternalToolSpec extends ToolSpec {
   actions?: readonly string[];
 }
 
+/** Run a tool outside a model turn in an existing conversation. */
 export interface ExternalToolRequest {
   conversation: string;
   turnKind: string;
@@ -1326,39 +1553,44 @@ export interface ExternalToolRequest {
   grants: readonly ToolGrant[];
   call: { name: string; args: unknown };
   signal?: AbortSignal;
-  // 对即将执行的参数添加限制，返回 false 时不得进入确认与执行。
+  /** Return false to prevent confirmation and execution with the proposed arguments. */
   guard?: (call: Readonly<ToolCallView>) => boolean;
 }
 
+/** Live agent instance with per-conversation queues and shared storage. */
 export interface Agent {
-  // 用清单里的原机制对象读取本实例的导出，不重新装配。
+  /** Read typed exports using the original mechanism object without mounting it again. */
   use<E>(mech: Mechanism<E>): E;
+  /** Inspect or invoke tools directly under explicit grants. */
   readonly tools: {
     catalog(turnKind: string, grants?: readonly ToolGrant[]): ExternalToolSpec[];
     run(request: ExternalToolRequest): Promise<ToolResult>;
   };
   readonly id: string;
-  // 外层只读。
+  /** Read the committed timeline. */
   readonly timeline: TimelineReader;
-  // 宿主据已接纳回执判断同一输入是否还能复用。真正重试仍在 dispatch 队列内复核。
+  /** Check whether an input is reusable. Dispatch rechecks eligibility inside the queue. */
   readonly inputRetryStatus: (conversation: string, id: string, attemptId: string, source: string, turnKind: string) =>
     | "retry_not_accepted" | "retry_source_mismatch" | "retry_state_changed" | "retry_tool_started"
     | "retry_not_latest" | "retry_summarized" | "ready";
-  // 只在会话空闲时接纳同步写入，结果和装配层回执可放在同一存储事务。
+  /** Run a synchronous edit only when the conversation is idle. Writes can share the store transaction. */
   editHistory<T>(conversation: string, change: (history: ConversationHistoryEditor) => T):
     Promise<{ ok: true; value: T } | { ok: false; reason: "busy" }>;
-  // 「总是允许」的放行表。
+  /** Manage persistent tool approvals. */
   readonly toolPermits: {
     list(): ToolPermit[];
     revoke(tool: string, key: string): void;
   };
   readonly context: {
-    // 每会话最近一次装配的账本，只在内存里。
+    /** Last assembly ledger per conversation, held in memory. */
     ledger(conversation: string): ContextLedgerEntry | undefined;
-    // 宿主提交上下文变更后，在回合间失效涉及的快照槽。
+    /** Invalidate affected snapshots between turns after a context change commits. */
     invalidateSlots(ids: readonly string[]): void;
   };
-  // 压缩配置，下一回合生效；没装压缩时 settings 为 undefined，configure / reset 抛错。
+  /**
+   * Changes apply on the next turn. Without compression, settings returns undefined and configure and reset
+   * throw.
+   */
   readonly compress: {
     summary(conversation: string): Readonly<ConversationSummary> | undefined;
     executions(conversation: string, options?: { limit?: number; before?: number }): AuxiliaryExecution[];
@@ -1367,45 +1599,52 @@ export interface Agent {
     configure(patch: Partial<CompressSettings>): CompressSettings;
     reset(field?: keyof CompressSettings): CompressSettings;
   };
-  // 开关状态存在库里，下一回合生效。
+  /** Persisted switch settings take effect on the next turn. */
   readonly switches: {
-    // 已装的机制与除 recap 外的每个槽，按登记顺序。
+    /** Mechanisms and slots in registration order, excluding recap. */
     list(): SwitchState[];
-    // 目标不存在或不可开关时抛错。
+    /** Throws for an unknown or non-switchable target. */
     set(target: SwitchTarget, on: boolean, options?: { confirmed?: boolean }): SwitchResult;
-    // 回到声明的默认，同样受 red 确认约束。
+    /** Restore the declared default with the same red-level confirmation rules. */
     reset(target: SwitchTarget, options?: { confirmed?: boolean }): SwitchResult;
   };
   readonly conversations: {
-    // 空会话；不写 id 就生成 UUID，已存在报错。
+    /** Create an empty conversation. Omit the id for a UUID. Existing ids are rejected. */
     create(id?: string): ConversationInfo;
-    // 排在父会话已有的回合之后，拷贝那时已落库的视图；之后两边互不相干。
+    /** Queue behind the parent's existing turns and copy its committed view into an independent conversation. */
     fork(from: string, options?: { id?: string }): Promise<ConversationInfo>;
     get(id: string): ConversationInfo | undefined;
-    // 同store的全部现存会话，只读，不触发会话加载。
+    /** List stored conversations without triggering session load. */
     list(): ConversationInfo[];
-    // 排在这个会话已有的回合之后执行；不存在时什么都不做。
+    /** Remove after queued turns finish. Missing conversations are ignored. */
     remove(id: string): Promise<void>;
   };
-  // 内容给好、不调模型：排进会话队列，会话不存在就建；同一份 guard、onceKey 与出口。
+  /**
+   * Queue a supplied reply without a model call, creating the conversation if needed. Delivery guards and keys
+   * apply.
+   */
   readonly delivery: { post(item: DeliveryPost): Promise<Delivered> };
   readonly models: {
-    // 装配时勾选的能力，不探测。
+    /** Read declared capabilities without probing the ports. */
     capabilities(): { primary: Required<ModelCapabilities>; fallback?: Required<ModelCapabilities> };
-    // 向所选端口发一张合成图实际试一次；关闭开始后拒绝，关闭会取消并等它结束。
+    /** Send a synthetic image directly to a selected port. Closing the agent cancels the probe. */
     probeVision(options?: VisionProbeOptions): Promise<VisionProbeResult>;
     probePortVision(port: ModelPort, options?: { signal?: AbortSignal }): Promise<Omit<VisionProbeResult, "target">>;
   };
-  // 全部机制的定时器，含不生效的；外层只读。
+  /** Inspect all registered schedules and scheduler state. */
   readonly timers: { list(): TimerInfo[]; status(): SchedulerStatus; resume(): void; inFlight(): number };
-  // 停接新写操作，取消回合，等待回合、定时任务与已接收写操作的真实收尾；不关存储。
-  // 忽略取消的工作会使关闭等待；不得在被等待的工具或钩子内 await close()。
+  /**
+   * Stop new work, cancel turns and timers, then await outstanding operations. Close the store separately.
+   * Never await close inside a hook or tool it waits for.
+   */
   close(): Promise<void>;
-  // 装了什么、怎么配的；新对象，可 JSON 序列化。开关与压缩配置每次现读。
+  /** Describe the assembly as serializable data, reading current switches and compression settings. */
   describe(): AgentDescription;
+  /** Queue an event for its conversation and return a stream and outcome handle. */
   dispatch(event: TurnEvent, options?: DispatchOptions): TurnHandle;
 }
 
+/** Synchronous edits available within an idle conversation transaction. */
 export interface ConversationHistoryEditor {
   replaceText(id: number, content: string): void;
   deleteMessages(ids?: readonly number[]): void;
@@ -1418,19 +1657,22 @@ export interface ConversationHistoryEditor {
   };
 }
 
+/** Choose a port and optionally cancel the vision probe. */
 export interface VisionProbeOptions { target?: "primary" | "fallback"; signal?: AbortSignal }
 
+/** Observed vision capability compared with the declared setting. */
 export interface VisionProbeResult {
   target: "primary" | "fallback";
-  // 当前勾选，供对照；探测不改它。
+  /** The probe leaves this setting unchanged. */
   declared: boolean;
-  // passed：先蓝后黄答对；mismatch：成功但答错；rejected：端点按请求错误拒绝；error：其他错误。
+  /** A correct color sequence passes. An incorrect answer mismatches. A request refusal is rejected. */
   status: "passed" | "mismatch" | "rejected" | "error";
   answer?: string;
   model?: string;
   error?: { kind: ModelErrorKind; message: string };
 }
 
+/** Static registrations and dependencies for one mechanism. */
 export interface MechanismInfo {
   id: string;
   title?: string;
@@ -1439,7 +1681,7 @@ export interface MechanismInfo {
   switch?: MechanismSwitch;
   tables: string[];
   kvKeys: { key: string; category: KvKeyDeclaration["category"]; scope: KvKeyDeclaration["scope"] }[];
-  // 本机制交回的东西的 id，各按登记顺序；详情在 AgentDescription 对应的列表里。
+  /** Registered ids in declaration order. See AgentDescription for details. */
   tools: string[];
   slots: string[];
   messageKinds: string[];
@@ -1448,34 +1690,38 @@ export interface MechanismInfo {
   timerHandlers: string[];
 }
 
+/** Slot identity, owner and refresh policy. */
 export interface SlotInfo { id: string; owner: string; refresh: SlotRefresh; switchLevel?: SwitchLevel }
 
+/** A tool projected for a particular turn kind. */
 export interface ToolPageEntry {
   name: string;
   owner: string;
-  // default：工具自己声明了这类回合；borrowed：回合种类点名借来的。
+  /** Default tools declare the turn kind. Borrowed tools are granted by the turn kind. */
   source: "default" | "borrowed";
   actions?: string[];
   limit?: number;
   confirm: boolean;
-  // 发给模型的那份。
+  /** Schema sent to the model. */
   description: string;
   parameters: Record<string, unknown>;
 }
 
+/** Resolved configuration for one turn kind. */
 export interface TurnKindInfo {
   id: string;
   allowSpokeCommit: boolean;
   allowDynamicFallback: boolean;
   allowEmptyReply?: true;
   modelView?: string;
-  // 已展开 extends；extends 只作记录。
+  /** Includes inherited areas. The extends field records the parent. */
   layout: { extends?: string; system: (LayoutItem | CacheBreak)[]; prefix: LayoutItem[]; suffix: LayoutItem[] };
   maxToolRounds: number;
-  // 启动时拼好的表，不按开关滤。
+  /** Startup tool projection before runtime switch filtering. */
   tools: ToolPageEntry[];
 }
 
+/** Registration details and projection rules for a timeline kind. */
 export interface MessageKindInfo {
   id: string;
   owner: string;
@@ -1486,6 +1732,7 @@ export interface MessageKindInfo {
   becomes: string[];
 }
 
+/** Registration and ownership details for a hook. */
 export interface HookInfo {
   id: string;
   owner: string;
@@ -1495,13 +1742,15 @@ export interface HookInfo {
   turnKinds?: string[];
 }
 
+/** Prompt metadata and resolved template. */
 export interface PromptInfo extends PromptEntry {
   owner: string;
   overridden: boolean;
-  // 生效的模板，占位符不替换。
+  /** Effective template before variable substitution. */
   value: string;
 }
 
+/** Serializable inventory returned by agent.describe(). */
 export interface AgentDescription {
   modelViews: { id: string; owner: string }[];
   id: string;
@@ -1515,6 +1764,6 @@ export interface AgentDescription {
   gateOrder: string[];
   prompts: PromptInfo[];
   switches: SwitchState[];
-  // 没装压缩时没有。
+  /** Present only when compression is configured. */
   compress?: CompressSettings;
 }

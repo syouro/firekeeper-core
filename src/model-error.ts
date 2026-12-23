@@ -12,7 +12,7 @@ const localTypes: readonly NonNullable<ModelDiagnostic["localType"]>[] = [
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** 仅将诊断协议声明过的字段带出适配器或 IPC。 */
+/** Keep only recognized diagnostic fields and redact known secrets before forwarding. */
 export function sanitizeModelDiagnostic(value: unknown, secrets: readonly string[] = []): ModelDiagnostic | undefined {
   if (!record(value)) return;
   const result: ModelDiagnostic = {};
@@ -54,6 +54,7 @@ export function sanitizeModelDiagnostic(value: unknown, secrets: readonly string
   return Object.keys(result).length ? result : undefined;
 }
 
+/** A classified provider or adapter failure used for model retry and fallback decisions. */
 export class ModelRequestError extends Error {
   readonly details: Readonly<ModelErrorDetails>;
   constructor(message: string, details: ModelErrorDetails, options?: ErrorOptions) {

@@ -36,6 +36,7 @@ function extraContent(signature?: string): { extra_content?: { google: { thought
   return signature === undefined ? {} : { extra_content: { google: { thought_signature: signature } } };
 }
 
+/** Convert projected messages to Chat Completions input, optionally replaying scoped metadata. */
 export function toOpenAIMessages(
   messages: Message[], system?: string, includeReasoning = false, signatureScope?: string,
 ): ChatCompletionMessageParam[] {
@@ -76,6 +77,7 @@ export function toOpenAIMessages(
   return result;
 }
 
+/** Render tool schemas for Chat Completions, omitting the list when empty. */
 export function toOpenAITools(tools?: ToolSpec[]) {
   for (const tool of tools ?? []) {
     if (!validToolName(tool.name) || tool.name.length > 64) {
@@ -88,6 +90,7 @@ export function toOpenAITools(tools?: ToolSpec[]) {
   })) : undefined;
 }
 
+/** Accumulate streamed name and argument fragments by tool call index. */
 export function accumulateToolCallDeltas(
   accumulator: Map<number, { id: string; name: string; args: string }>,
   deltas: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }>,
@@ -102,6 +105,7 @@ export function accumulateToolCallDeltas(
 }
 
 // 非法参数不废掉整轮：args 置空以便历史能原样回传上游，原文和错误留给核交回模型。
+/** Parse a completed call and retain malformed JSON for a correction receipt. */
 export function parseToolCall(partial: { id: string; name: string; args: string }): ToolCall {
   try {
     return { id: partial.id, name: partial.name, args: JSON.parse(partial.args || "{}") as unknown };
@@ -110,22 +114,31 @@ export function parseToolCall(partial: { id: string; name: string; args: string 
   }
 }
 
+/** Endpoint, transport and capability settings for Chat Completions adapters. */
 export interface OpenAICompatibleOptions {
+  /** Remove reasoning from prior turns before conversion. */
   stripPriorTurnReasoning?: boolean;
+  /** Send tool_choice set to none on requests without tools. */
   toolChoiceNone?: boolean;
+  /** Discard unexpected calls on requests without tools. */
   ignoreUnexpectedToolCalls?: boolean;
   apiKey: string;
   model: string;
   baseURL?: string;
+  /** Extra headers for every request. Authentication headers are reserved. */
   defaultHeaders?: Readonly<Record<string, string>>;
+  /** Request timeout in milliseconds. Defaults to 60000. */
   timeoutMs?: number;
+  /** Maximum wait in milliseconds for initial model progress. */
   firstProgressTimeoutMs?: number;
+  /** Maximum wait in milliseconds between progress updates or for stream completion. */
   idleTimeoutMs?: number;
   onRequestTiming?(timing: Readonly<ModelRequestTiming>): void | Promise<void>;
+  /** Enable the Gemini Vertex dialect for a compatible Google endpoint. */
   geminiVertex?: GeminiVertexOptions;
-  // 装配者勾选：这个端点的型号能看图。核不按模型名猜，可用 agent.models.probeVision 实测。
+  /** Declare image support explicitly. Defaults to false. Use agent.models.probeVision to test it. */
   vision?: boolean;
-  // 管理入口提供的凭据只发给当前端点，上游错误保持分类供外层展示。
+  /** Restrict credential forwarding to the configured endpoint and classify upstream errors. */
   protectCredentials?: true;
 }
 
@@ -184,6 +197,7 @@ function usageOf(
   };
 }
 
+/** Streaming Chat Completions adapter. Does not replay reasoning_content. */
 export class OpenAICompatibleModel implements ModelPort {
   protected readonly client: OpenAI;
   private readonly transport = globalThis.fetch;
@@ -377,12 +391,15 @@ export class OpenAICompatibleModel implements ModelPort {
   }
 }
 
+/** Accepted reasoning effort levels when DeepSeek thinking is enabled. */
 export type DeepSeekReasoningEffort = "low" | "high" | "max";
 
+/** Check whether a value is a supported DeepSeek reasoning effort. */
 export function isDeepSeekReasoningEffort(value: unknown): value is DeepSeekReasoningEffort {
   return value === "low" || value === "high" || value === "max";
 }
 
+/** DeepSeek adapter with thinking enabled and high effort by default. Replays reasoning on tool requests. */
 export class DeepSeekModel extends OpenAICompatibleModel {
   constructor(options: Omit<OpenAICompatibleOptions, "geminiVertex">
     & { thinking?: boolean; reasoningEffort?: DeepSeekReasoningEffort }) {

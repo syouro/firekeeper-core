@@ -50,4 +50,5 @@ export const DEFAULTS = {
   "fork.notRun": "这次调用排在分出点之后，在这段对话里没有执行；需要的话可以重新调用。",
 } satisfies Record<string, string>;
 
+/** Keys accepted by the built-in prompt registry. */
 export type BuiltinPromptKey = keyof typeof DEFAULTS;

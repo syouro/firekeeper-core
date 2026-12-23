@@ -99,6 +99,7 @@ function copySilenceNext(
   throw new TurnError("mechanism", `工具 ${by.id} 的 end.next 必须是普通 JSON 对象`, by);
 }
 
+/** Assemble mechanisms and start the scheduler. Close the agent before closing its store. */
 export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
   const access = createPromptAccess();
   try { return assembleAgent(manifest, plugs, access); }

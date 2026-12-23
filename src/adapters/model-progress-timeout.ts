@@ -1,5 +1,6 @@
 import { ModelRequestError } from "../model-error.js";
 
+/** Progress timing reported by a streaming model request. */
 export interface ModelRequestTiming {
   firstProgressTimeoutMs: number;
   firstProgressMs?: number;

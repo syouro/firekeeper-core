@@ -64,7 +64,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json --declaration false && tsc -p tsconfig.build.json --emitDeclarationOnly --removeComments false"
   },
   "dependencies": {
     "croner": "10.0.1",

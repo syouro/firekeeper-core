@@ -3,6 +3,7 @@ import type { Clock } from "./types.js";
 // setTimeout 的上限是 2^31-1 毫秒（约 24.8 天），超过就立刻触发，所以分段排。
 const MAX_DELAY = 2_147_483_647;
 
+/** Wall clock with unreferenced background timers and optional keep-alive delays. */
 export class SystemClock implements Clock {
   now(): number { return Date.now(); }
 
@@ -30,6 +31,7 @@ export class SystemClock implements Clock {
 
 interface FrozenTimer { at: number; order: number; fire: () => void }
 
+/** Manually advanced clock for deterministic tests. */
 export class FrozenClock implements Clock {
   private timers: FrozenTimer[] = [];
   private order = 0;
@@ -45,6 +47,7 @@ export class FrozenClock implements Clock {
   }
 
   // 按到期先后同步调；fire 里新排的、落在推进范围内的也会调到。
+  /** Move time forward and synchronously run all due callbacks in deadline order. */
   advance(milliseconds: number): void {
     const target = this.time + milliseconds;
     while (true) {

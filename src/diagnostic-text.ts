@@ -4,7 +4,7 @@ const cookie = /((?:^|[\s,{])["']?(?:set-cookie|cookie)["']?\s*[:=]\s*)[^\r\n]+/
 const dump = /\b(?:request|response)\s+(?:headers|body)\s*[:=]|["']?(?:messages|prompt|input|headers|request_body)["']?\s*[:=]\s*[\[{"']/iu;
 const genericKey = /\b(?:sk-[\w-]{10,}|AIza[\w-]{12,}|AQ\.[\w-]{20,})(?![\w-])/gu;
 
-/** 只作内存匹配，兼顾服务商给出的 JSON 与 URL 中的相同凭据。 */
+/** Build raw, JSON and URL variants for in-memory redaction. The returned strings are sensitive. */
 export function diagnosticSecrets(values: readonly string[]): string[] {
   const variants = new Set<string>();
   for (const value of values) {
@@ -26,6 +26,7 @@ export function diagnosticSecrets(values: readonly string[]): string[] {
   return [...variants].sort((left, right) => right.length - left.length);
 }
 
+/** Mask supplied secrets and common credentials, limit UTF-8 size and omit suspected request dumps. */
 export function redactDiagnosticText(value: string, secrets: readonly string[], maxBytes = 2048): string | undefined {
   if (value.length > 65536 || dump.test(value)) return;
   let safe = value;

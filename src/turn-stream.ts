@@ -1,5 +1,6 @@
 import type { DispatchOptions, TurnChunk } from "./types.js";
 
+/** A stream buffer or serialization failure. The turn continues and its outcome remains available. */
 export class TurnStreamError extends Error {
   constructor(
     readonly code: "buffer-overflow" | "chunk-size-error",

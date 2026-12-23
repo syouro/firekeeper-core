@@ -28,6 +28,7 @@ function renderTemplate(key: string, value: string, variables: Record<string, st
 }
 
 // 页面层须保留所有登记变量；装配层仍允许有意省略变量。
+/** Check placeholder syntax and require exactly the declared set of variables. */
 export function checkRuntimePrompt(value: string, variables: readonly string[]): boolean {
   const declared = [...new Set(variables)].sort();
   if (placeholdersOf(value).join(",") !== declared.join(",")) return false;

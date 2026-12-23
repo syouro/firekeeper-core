@@ -3,6 +3,7 @@ import { ModelRequestError } from "../model-error.js";
 import type { ModelSignatures } from "../types.js";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions";
 
+/** Reasoning effort accepted by the Gemini Vertex adapter. */
 export type GeminiReasoningEffort = "minimal" | "low" | "medium" | "high" | "max";
 
 const safetyCategories = [
@@ -13,10 +14,13 @@ const safetyThresholds = [
   "OFF", "BLOCK_NONE", "BLOCK_ONLY_HIGH", "BLOCK_MEDIUM_AND_ABOVE", "BLOCK_LOW_AND_ABOVE",
 ] as const;
 
+/** Supported Gemini safety category. */
 export type GeminiSafetyCategory = typeof safetyCategories[number];
+/** Supported threshold for a Gemini safety category. */
 export type GeminiSafetyThreshold = typeof safetyThresholds[number];
 type Safety = Partial<Record<GeminiSafetyCategory, GeminiSafetyThreshold>>;
 
+/** Explicit Google API key header, reasoning effort and optional safety settings. */
 export interface GeminiVertexOptions {
   apiKeyHeader: "x-goog-api-key";
   reasoningEffort?: GeminiReasoningEffort;
@@ -56,6 +60,7 @@ function geminiSafety(value: unknown): Safety | undefined {
   return settings;
 }
 
+/** Validate an untyped Gemini Vertex configuration or throw. */
 export function parseGeminiVertexOptions(config: unknown): GeminiVertexOptions {
   if (!record(config) || config.apiKeyHeader !== "x-goog-api-key"
     || Object.keys(config).some(key => !["apiKeyHeader", "reasoningEffort", "safety"].includes(key))) {
@@ -67,6 +72,7 @@ export function parseGeminiVertexOptions(config: unknown): GeminiVertexOptions {
   };
 }
 
+/** Validate the HTTPS endpoint and Google model name and derive a signature scope. */
 export function geminiVertexIdentity(
   baseURL: string | undefined, model: string,
 ): Pick<GeminiVertexSettings, "baseURL" | "scope"> {

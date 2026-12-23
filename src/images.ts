@@ -5,10 +5,15 @@ import type { ContentPart, ImagePart, ImagePolicy, Message, MessageContent, Mode
 
 // 本地契约（切片 25「容量与格式」）；服务商更严时照常按模型错误处理。
 const allowedMediaTypes: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp"]);
+/** A snapshot of the accepted image MIME types. Mutating it cannot change validation. */
 export const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set(allowedMediaTypes);
+/** Maximum base64 characters per image. */
 export const MAX_IMAGE_BASE64 = 10 * 1024 * 1024;
+/** Maximum images in one user attachment list. */
 export const MAX_USER_IMAGES = 4;
+/** Maximum ordinary image positions per tool receipt. Previews use the remaining turn budget. */
 export const MAX_TOOL_IMAGES = 4;
+/** Maximum base64 characters across newly supplied images in a turn. */
 export const MAX_TURN_BASE64 = 20 * 1024 * 1024;
 
 // 本回合新进图片的累计量；超出之后的工具图一律按超限处理。
@@ -114,6 +119,7 @@ function readText(part: Record<string, unknown>): TextPart | undefined {
 }
 
 // 用户附件与机制写入是调用方写错：任何一项不合法就整条拒绝；错误文字不带 data。
+/** Validate user content and throw on the first invalid block. The location label appears in errors. */
 export function checkUserParts(parts: unknown, where: string, budget: ImageBudget = newBudget()): ContentPart[] {
   if (!Array.isArray(parts)) throw new Error(`${where}必须是数组`);
   const result: ContentPart[] = [];

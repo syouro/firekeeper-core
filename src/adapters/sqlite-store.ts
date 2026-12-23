@@ -229,7 +229,7 @@ function fileId(path: string): string {
   return `${dev}:${ino}`;
 }
 
-/** @internal 宿主核验借用本进程已打开的业务库。只读快照不执行迁移，也不接管连接的关闭。 */
+// 宿主核验借用本进程已打开的业务库。只读快照不执行迁移，也不接管连接的关闭。
 export function withExistingSqlite<T>(path: string, mode: "read", work: (sql: Pick<SqlHandle, "get" | "all">) => T): T;
 export function withExistingSqlite<T>(path: string, mode: "write", work: (sql: SqlHandle) => T): T;
 export function withExistingSqlite<T>(path: string, mode: "read" | "write", work: (sql: SqlHandle) => T): T {
@@ -257,12 +257,14 @@ const CHECKPOINT_MODES = ["PASSIVE", "FULL", "RESTART", "TRUNCATE"] as const;
 type CheckpointResult = { busy: number; log: number; checkpointed: number };
 
 // 从 Hearth 的 sqlite-open 与会话 repo 抽取建库、稳定排序和事务写入；不带机制表。
+/** SQLite persistence for one active agent instance per database. Close the agent before the store. */
 export class SqliteStore implements AgentStore {
   private readonly db: Database.Database;
   private readonly fileConnection?: FileConnection;
   readonly sql: SqlHandle;
   readonly kernelTables = KERNEL_TABLES;
 
+  /** Open a file or :memory: database. The default busy timeout is 5000 ms. */
   constructor(path: string, { busyTimeoutMs = 5000 }: { busyTimeoutMs?: number } = {}) {
     // better-sqlite3 以有符号 32 位毫秒数设置 SQLite 的锁等待时间。
     if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 0x7fffffff) {
@@ -585,6 +587,7 @@ export class SqliteStore implements AgentStore {
     this.db.prepare("DELETE FROM timers WHERE owner = ? AND key = ?").run(owner, key);
   }
 
+  /** Request a WAL checkpoint. The default mode is PASSIVE. */
   checkpoint(mode: typeof CHECKPOINT_MODES[number] = "PASSIVE"): CheckpointResult {
     if (!this.db.open) throw new Error("SqliteStore 已关闭，不能执行 checkpoint");
     if (!CHECKPOINT_MODES.includes(mode)) throw new TypeError(`checkpoint 模式必须是 ${CHECKPOINT_MODES.join(" / ")}`);
@@ -592,6 +595,7 @@ export class SqliteStore implements AgentStore {
     return result;
   }
 
+  /** Copy the database to a separate path. Await completion before closing the store. */
   backup(destinationPath: string): Promise<void> {
     const pending = this.backupToFile(destinationPath);
     // close() 可在宿主等待结果前打断备份。先登记拒绝处理，仍把原 Promise 交给调用方。
@@ -616,6 +620,7 @@ export class SqliteStore implements AgentStore {
     }
   }
 
+  /** Close the SQLite connection. */
   close(): void {
     this.db.close();
     if (this.fileConnection) {
