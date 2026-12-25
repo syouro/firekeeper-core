@@ -6,6 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Scoped tool execution and `ctx.fork()` to each call. Gates that finish early drain started tools and invalidate pending approvals.
 - Isolated tool arguments across gates, approval, execution, observers and streams. Use `next(args)` for explicit rewrites. History retains the original call.
+- `close()` now refuses new work immediately, aborts and drains turns, tools and timers, then runs `onClose` in reverse mount order. Unblock long-running tools with `ctx.signal` instead of waiting for `onClose`.
 
 ## [0.3.0] - 2026-12-25
 

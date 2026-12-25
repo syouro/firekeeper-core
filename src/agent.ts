@@ -214,7 +214,6 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   const deliveryDeps = { store: plugs.store, timeline, clock: plugs.clock };
   const lifecycle = new AgentLifecycle();
   const cleanup = assembly.lifecycle;
-  let closing: Promise<void> | undefined;
   // 开关读一次给整轮调度用：listTimers 每行都要问。
   const liveOwners = () => { const live = switches.live(); return (owner: string) => live.mechanism(owner); };
 
@@ -781,8 +780,6 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   agent = {
     id,
     use(mech) {
-      // 有 onClose 时，机制先开始清理，随后才关闭生命周期。
-      if (closing) throw new Error("Agent is closed");
       lifecycle.assertOpen();
       return assembly.use(mech);
     },
@@ -999,15 +996,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       return { ...view, unregisteredMessageKinds: timeline.unregisteredKinds(), switches: switches.list(), ...(current ? { compress: current } : {}) };
     },
     close() {
-      if (!cleanup.onClose.length) return lifecycle.close(() => timers.close());
-      // 先缓存 Promise，钩子与期间的重入关闭共用同一份结局。
-      return closing ??= Promise.resolve().then(async () => {
+      return lifecycle.close(() => timers.close(), async () => {
+        // Registration already collected these hooks in reverse mount order.
         const failure = await runLifecycleHooks(cleanup.onClose, "onClose", plugs.onHookError);
-        try { await lifecycle.close(() => timers.close()); }
-        catch (error) {
-          if (!failure) throw error;
-          // 两边都失败时，关闭结局交回最先发生的机制错误。
-        }
         if (failure) throw failure.error;
       });
     },

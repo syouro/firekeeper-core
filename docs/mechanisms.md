@@ -139,6 +139,15 @@ const promptOverrides = { ...custom, "trial.claim": "Claim a trial." };
 Pass `promptOverrides` in the plugs for the trial example. Without the trial
 mechanism, omit `"trial.claim"` to avoid an unregistered-key error.
 
+### Shutdown
+
+`agent.close()` immediately refuses new work and signals active turns and
+timers to abort. It waits for in-flight operations and started tool bodies,
+then runs `onClose` hooks in reverse mount order. Keep shared resources open
+until their owner receives `onClose`. A blocked tool must listen to `ctx.signal`
+to exit. Waiting for `onClose` inside a tool would deadlock shutdown.
+Repeated calls to `close()` share one promise. Close the store separately.
+
 ### One active agent per database
 
 Run **one active agent instance per SQLite database**, even within a single

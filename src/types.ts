@@ -1079,6 +1079,7 @@ export type HookDeclaration =
 
 /** Registrations, typed exports and lifecycle callbacks returned by mount. */
 export interface Mounted<E> {
+  /** Runs in reverse mount order after active turns, tools and timers have drained. */
   onClose?(): void | Promise<void>;
   beforeConversationRemove?(conversation: string): void | Promise<void>;
   afterConversationRemove?(conversation: string): void | Promise<void>;
@@ -1700,7 +1701,8 @@ export interface Agent {
   /** Inspect all registered schedules and scheduler state. */
   readonly timers: { list(): TimerInfo[]; status(): SchedulerStatus; resume(): void; inFlight(): number };
   /**
-   * Stop new work, cancel turns and timers, then await outstanding operations. Close the store separately.
+   * Refuse new work, abort turns and timers, drain active work, then run onClose hooks.
+   * Use the execution signal to unblock tools. Close the store separately.
    * Never await close inside a hook or tool it waits for.
    */
   close(): Promise<void>;

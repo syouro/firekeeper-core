@@ -60,7 +60,7 @@ export class AgentLifecycle {
     finally { release(); }
   }
 
-  close(stopTimers: () => Promise<void>): Promise<void> {
+  close(stopTimers: () => Promise<void>, afterDrain: () => Promise<void>): Promise<void> {
     if (this.closing) return this.closing;
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
@@ -70,12 +70,11 @@ export class AgentLifecycle {
     catch (error) { pending.push(Promise.reject(error)); }
     for (const controller of this.controllers) controller.abort(new Error("Agent is closed"));
     // 单项失败不能让外层抢先释放其他工作仍在使用的存储。
-    void Promise.allSettled(pending).then(results => {
-      this.onClosed?.();
+    void Promise.allSettled(pending).then(async results => {
+      await afterDrain();
       const failure = results.find(result => result.status === "rejected");
-      if (failure?.status === "rejected") reject(failure.reason);
-      else resolve();
-    });
+      if (failure?.status === "rejected") throw failure.reason;
+    }).finally(() => this.onClosed?.()).then(resolve, reject);
     return this.closing;
   }
 }
