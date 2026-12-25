@@ -377,6 +377,10 @@ export class SqliteStore implements AgentStore {
     return rows.map(storedRow);
   }
 
+  listMessageKinds(): string[] {
+    return this.db.prepare("SELECT DISTINCT kind FROM messages").pluck().all() as string[];
+  }
+
   messagesByIds(conversation: string, ids: number[]): StoredRow[] {
     if (!ids.length) return [];
     const rows = this.db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE conversation_id = ? AND id IN (${marks(ids)}) ORDER BY id`).all(conversation, ...ids) as RawMessageRow[];

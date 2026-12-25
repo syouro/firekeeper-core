@@ -1,0 +1,123 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { SqliteStore } from "../src/adapters/sqlite.js";
+import { defineMechanism } from "../src/index.js";
+import { historyFixture, refs, row } from "./history-fixture.js";
+
+const notes = defineMechanism({
+  id: "notes",
+  mount: () => ({
+    prompts: [{ key: "notes.wrap", title: "Note", purpose: "Test", level: "green", default: "<{{content}}>", placeholders: ["content"] }],
+    messageKinds: [
+      { id: "notes.hidden", author: "system", role: "user", model: { as: "exclude" } },
+      { id: "notes.pending", author: "user", role: "user", seen: false },
+      { id: "notes.wrapped", author: "system", role: "user", model: { as: "wrap", promptKey: "notes.wrap" } },
+      { id: "notes.raw", author: "system", role: "user" },
+    ],
+  }),
+});
+
+it("uses saved readings after a physical reopen for anchors, projection, forks and compression", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "core-kinds-"));
+  const path = join(dir, "test.db");
+  let store = new SqliteStore(path);
+  try {
+    const initial = historyFixture({ mechanisms: [notes, refs] }, { store });
+    const ids = store.insertMessages("c", [
+      row("raw", "r", "notes.raw"), row("$&", "w", "notes.wrapped"), row("A", "a"),
+      row("private", "h", "notes.hidden"), row("linked", "a", "refs.item"),
+      row("unseen", "u", "notes.pending"), row("B", "b"),
+    ], 0);
+    await initial.agent.close();
+    store.close();
+    store = new SqliteStore(path);
+    const { agent, requests, send, warnings } = historyFixture({ unregisteredMessageKind: "error" }, { store });
+    const info = agent.describe().unregisteredMessageKinds;
+    expect(info).toEqual([
+      { id: "notes.hidden", seen: true, source: "saved", reading: "exclude" },
+      { id: "notes.pending", seen: false, source: "saved", reading: "exclude" },
+      { id: "notes.raw", seen: true, source: "saved", reading: "raw" },
+      { id: "notes.wrapped", seen: true, source: "saved", reading: "wrap" },
+    ]);
+    await agent.conversations.fork("c", { id: "child" });
+    await agent.editHistory("c", edit => edit.fork("prefix", ids.at(-1)!, ids));
+    for (const id of ["child", "prefix"]) {
+      expect(agent.timeline.list(id).map(e => e.message.content)).toEqual(["raw", "$&", "A", "linked", "B"]);
+    }
+    expect(await send("new")).toMatchObject({ kind: "spoke" });
+    expect(requests[0].map(m => m.content)).toEqual(["raw", "<$&>", "A[linked]", "B", "hello[auto]"]);
+    expect(await agent.compress.now("c")).toMatchObject({ ok: true });
+    expect(agent.compress.summary("c")?.upto).toBe(ids[5]);
+    const material = JSON.stringify(requests[1]);
+    expect(material).toContain("<$&>");
+    expect(material).toContain("linked");
+    expect(material).not.toMatch(/private|unseen/);
+    expect(warnings.map(w => w.code)).toEqual(Array(4).fill("UNREGISTERED_MESSAGE_KIND"));
+    expect(agent.timeline.get("c", ids[3])?.message.content).toBe("private");
+    await agent.close();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps an unloaded append reading linked and never treats it as standalone user text", async () => {
+  const { agent: initial, store } = historyFixture();
+  const [a] = store.insertMessages("c", [row("A", "a"), row("context", "a", "refs.item")], 0);
+  await initial.close();
+  const { agent, requests, send } = historyFixture({ mechanisms: [] }, { store });
+  expect(agent.describe().unregisteredMessageKinds[0].reading).toBe("appendToUser");
+  await send("b");
+  expect(requests[0].map(m => m.content)).toEqual(["A", "hello"]);
+  await Promise.resolve(); // Wait for queue cleanup.
+  expect(await agent.editHistory("c", edit => edit.deleteMessages([a]))).toMatchObject({ ok: true });
+  expect(agent.timeline.list("c", { kinds: ["refs.item"] })).toEqual([]);
+});
+
+it.each([undefined, "keep", "exclude"] as const)("applies the %s fallback consistently without rewriting rows", async policy => {
+  const { store, agent, requests, send, warnings } = historyFixture({ unregisteredMessageKind: policy });
+  store.insertMessages("c", [row("A", "a"), row("unknown", "u", "legacy.kind"), row("ref", "a", "refs.item"), row("B", "b")], 0);
+  const exclude = policy === "exclude";
+  expect(agent.describe().unregisteredMessageKinds).toEqual([
+    { id: "legacy.kind", source: "policy", reading: policy ?? "keep", seen: true },
+  ]);
+  await agent.conversations.fork("c", { id: "fork" });
+  expect(agent.timeline.list("fork").map(e => e.message.content)).toEqual(exclude ? ["A", "ref", "B"] : ["A", "unknown", "B"]);
+  await send("new");
+  expect(requests[0][0].content).toBe(exclude ? "A[ref]" : "A");
+  await agent.compress.now("c");
+  for (const request of requests) expect(JSON.stringify(request).includes("unknown")).toBe(!exclude);
+  expect(warnings.filter(w => w.code === "UNREGISTERED_MESSAGE_KIND")).toHaveLength(1);
+  expect(agent.timeline.list("c", { kinds: ["legacy.kind"] })).toHaveLength(1);
+});
+
+it("rejects model reads under error policy while retaining raw diagnostics", async () => {
+  const { store, agent, requests, send } = historyFixture({ unregisteredMessageKind: "error" });
+  store.insertMessages("c", [row("private", "a", "old.kind")], 0);
+  expect(await send("new")).toMatchObject({ kind: "failed", error: expect.stringContaining("old.kind") });
+  await expect(agent.conversations.fork("c")).rejects.toThrow("old.kind");
+  await expect(agent.compress.now("c")).rejects.toThrow("old.kind");
+  expect(requests).toEqual([]);
+  expect(agent.describe().unregisteredMessageKinds[0].reading).toBe("error");
+  expect(agent.timeline.list("c")).toHaveLength(1);
+});
+
+it("persists only successful assemblies and uses the last registered reading", async () => {
+  const { agent, store } = historyFixture({ mechanisms: [notes] });
+  store.insertMessages("c", [row("private", "a", "notes.hidden")], 0);
+  await agent.close();
+  const replacement = defineMechanism({ id: "notes", mount: () => ({
+    messageKinds: [{ id: "notes.hidden", author: "user", role: "user" }],
+  }) });
+  const start = vi.spyOn(store, "listTimers").mockImplementationOnce(() => { throw new Error("startup"); });
+  expect(() => historyFixture({ mechanisms: [replacement] }, { store })).toThrow("startup");
+  start.mockRestore();
+  const previous = historyFixture({}, { store });
+  expect(previous.agent.describe().unregisteredMessageKinds[0].reading).toBe("exclude");
+  await previous.agent.close();
+  await historyFixture({ mechanisms: [replacement] }, { store }).agent.close();
+  expect(historyFixture({}, { store }).agent.describe().unregisteredMessageKinds[0].reading).toBe("raw");
+  expect(() => historyFixture({ unregisteredMessageKind: "ignore" as never }, { store })).toThrow(/unregisteredMessageKind/);
+});

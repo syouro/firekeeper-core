@@ -23,6 +23,7 @@ export type { TimerErrorContext, SchedulerErrorContext, SchedulerStatus } from "
 export type { TextPart, ImagePart, ContentPart, MessageContent, UnsentReason, UnsentImage, ModelCapabilities, ImageLimits, ImagePolicy, VisionProbeOptions, VisionProbeResult } from "./types.js";
 export type {
   Agent, AgentManifest, AgentPlugs, AgentWarning, AgentStore, AppendResult, Clock, KvAddress, KvHandle, KvKeyDeclaration, KvSpace,
+  UnregisteredMessageKindInfo, UnregisteredMessageKindPolicy,
   AgentOperation, CompressionModelInput, TurnModelInput, TurnMaxRoundsInput,
   Mechanism, MechanismStorage, MechanismStorageHandle, Message, MessageAuthor, MessageFilter, MessageKindDeclaration,
   MessageOrigin, MessageRow, Migration, ModelChunk, ModelPort, ModelReading, ModelSignatures, ModelUsage, Speaker,

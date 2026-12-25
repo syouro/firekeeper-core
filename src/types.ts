@@ -446,6 +446,8 @@ export interface AgentStore {
    * rows.
    */
   listMessages(conversation: string, filter?: MessageFilter): StoredRow[];
+  /** Distinct stored kinds for diagnostics. Omit to enumerate through listMessages instead. */
+  listMessageKinds?(): string[];
   messagesByIds(conversation: string, ids: number[]): StoredRow[];
   messageByOnceKey(onceKey: string): StoredRow | undefined;
   /**
@@ -1216,8 +1218,20 @@ export interface Mechanism<E = undefined> {
   mount(ctx: MountContext): Mounted<E>;
 }
 
+/** Policy for stored kinds that have never been registered on this database. */
+export type UnregisteredMessageKindPolicy = "keep" | "exclude" | "error";
+
+export interface UnregisteredMessageKindInfo {
+  id: string;
+  source: "saved" | "policy";
+  reading: ModelReading["as"] | UnregisteredMessageKindPolicy;
+  seen: boolean;
+}
+
 /** Static assembly configuration passed to createAgent. */
 export interface AgentManifest {
+  /** Fallback for unregistered message kinds without a saved reading. Defaults to keep. */
+  unregisteredMessageKind?: UnregisteredMessageKindPolicy;
   /** Opt into tool receipt offload and injection of the keep argument. */
   offload?: OffloadConfig;
   /** Omit to disable retries. An empty policy allows two primary attempts and no fallback. */
@@ -1792,6 +1806,7 @@ export interface AgentDescription {
   slots: SlotInfo[];
   turnKinds: TurnKindInfo[];
   messageKinds: MessageKindInfo[];
+  unregisteredMessageKinds: UnregisteredMessageKindInfo[];
   hooks: HookInfo[];
   inputContext: { id: string; owner: string; turnKinds: string[] }[];
   gateOrder: string[];

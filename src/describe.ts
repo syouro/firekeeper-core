@@ -3,7 +3,7 @@ import type { TurnKindPlan } from "./tools.js";
 import { copyLayoutItem } from "./slot-layout.js";
 import type { AgentDescription, CacheBreak, HookDeclaration, HookInfo, Mechanism, MechanismInfo, MessageKindInfo, PromptEntry, SlotDeclaration, ToolPageEntry, TurnKindDeclaration, TurnKindInfo } from "./types.js";
 
-type Static = Omit<AgentDescription, "switches" | "compress">;
+type Static = Omit<AgentDescription, "switches" | "compress" | "unregisteredMessageKinds">;
 
 interface DescribeInput {
   id: string;

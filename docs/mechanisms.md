@@ -682,6 +682,20 @@ anchors produce `ORPHAN_APPEND_TO_USER` via `plugs.onWarning` (by default
 a Node warning). History projection, compression and forks skip those
 rows. The raw timeline retains them. Rendering failures go to `onHookError`.
 
+After successful assembly the kernel saves each kind's reading, author and
+`seen` flag in agent KV. Unloading a mechanism leaves the original rows
+intact. Excluded rows stay hidden, and unseen rows still stop compression.
+Wrapped rows use the saved template. An unloaded `appendToUser` renderer
+cannot run, so projection omits its group. Valid rows retain their links
+for deletion, forks and compression material.
+
+For kinds without a saved reading, set `manifest.unregisteredMessageKind`
+to `"keep"` (the default, using the stored role), `"exclude"` or `"error"`.
+The last option fails reads that require a reading while allowing raw
+timeline inspection. Check `agent.describe().unregisteredMessageKinds` for
+each stored kind's source, reading and visibility. The kernel emits
+`UNREGISTERED_MESSAGE_KIND` once per missing kind per agent.
+
 For a spoken reply, choose the destination with `event.reply.to`.
 
 | Destination | What the kernel stores for the turn | Calls `onDelivered` |

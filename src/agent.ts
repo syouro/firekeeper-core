@@ -1,3 +1,4 @@
+import { MessageReadings } from "./message-readings.js";
 import { warningReporter } from "./warnings.js";
 import type { ImagePolicy, Agent, AgentManifest, AgentPlugs, ConversationRow, Message, MessageContent, ModelPort, ModelUsage, ToolCall, ToolContext, ToolResult, TurnEvent, TurnEventView, TurnHandle, TurnOutcome, UnsentImage } from "./types.js";
 import { collectHooks, eventView, liveHooks, runAfterTurn, runSessionLoad, type HookSet } from "./hooks.js";
@@ -109,6 +110,8 @@ export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
 }
 
 function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: ReturnType<typeof createPromptAccess>): Agent {
+  const warn = warningReporter(plugs.onWarning);
+  const messageReadings = new MessageReadings(plugs.store, manifest.unregisteredMessageKind, warn);
   const models = new ModelRequests(manifest.modelRetry, plugs);
   const turnDiagnostic = plugs.onTurnDiagnostic;
 
@@ -141,8 +144,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   const id = plugs.store.getAgentId();
   // 迁移先于 mount：mount 里就能读自己的表。
   runMigrations(mechanisms, plugs.store);
-  const warn = warningReporter(plugs.onWarning);
-  const timeline = new Timeline(plugs.store, plugs.clock, () => imageSettings.current(), warn, plugs.onHookError);
+  const timeline = new Timeline(plugs.store, plugs.clock, () => imageSettings.current(), warn, messageReadings, plugs.onHookError);
   const slots = new Slots();
   // 处理函数里的 agent 入口到点才调，那时 agent 已经建好。
   let agent: Agent | undefined;
@@ -984,7 +986,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           }
         }
       }
-      return { ...view, switches: switches.list(), ...(current ? { compress: current } : {}) };
+      return { ...view, unregisteredMessageKinds: timeline.unregisteredKinds(), switches: switches.list(), ...(current ? { compress: current } : {}) };
     },
     close() {
       if (!cleanup.onClose.length) return lifecycle.close(() => timers.close());
@@ -1074,6 +1076,13 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       } catch (error) { turn.finish(); throw error; }
     },
   };
+  timeline.unregisteredKinds();
   timers.start(liveOwners);
+  try {
+    messageReadings.save(described.messageKinds, plugs.clock, new Map(described.prompts.map(p => [p.key, p.value])));
+  } catch (error) {
+    void timers.close();
+    throw error;
+  }
   return agent;
 }

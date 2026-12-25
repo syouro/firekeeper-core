@@ -1,3 +1,4 @@
+import type { MessageReadings, Reading } from "./message-readings.js";
 import type { Warn } from "./warnings.js";
 import { affixContent, checkUserParts, compressText, textOf } from "./images.js";
 import { TurnError } from "./failure.js";
@@ -70,8 +71,8 @@ export interface CompressRow {
 }
 
 // 投影、写入检查、retry与压缩共用这一个判定，机制user也能成为后续附加行的边界。
-function isUserAnchor(item: TimelineEntry, model: ModelReading | undefined): boolean {
-  return item.message.role === "user" && model?.as !== "exclude" && model?.as !== "appendToUser";
+function isUserAnchor(item: TimelineEntry, model: Reading["model"]): boolean {
+  return item.message.role === "user" && model.as !== "exclude" && model.as !== "appendToUser";
 }
 
 interface ResolvedEntry {
@@ -117,6 +118,7 @@ export class Timeline {
     private readonly clock: Clock,
     private readonly imageLimits: () => ImageLimits,
     private readonly warn: Warn,
+    private readonly readings: MessageReadings,
     private readonly onError?: (info: HookErrorInfo) => void,
   ) {}
 
@@ -236,7 +238,20 @@ export class Timeline {
     };
   }
 
-  // 回合载入历史：排除的种类在 SQL 里滤掉；没登记的种类（机制卸掉了）按存的 role 原样。
+  unregisteredKinds() {
+    return this.readings.inventory(this.kinds);
+  }
+
+  private reading(kind: string): Reading {
+    return this.kinds.get(kind) ?? this.readings.read(kind);
+  }
+
+  private wrap(reading: Reading, content: string): string {
+    if (reading.model.as !== "wrap") return content;
+    if (reading.template !== undefined) return reading.template.replaceAll("{{content}}", () => content);
+    return this.sealedPrompts().get(reading.model.promptKey, { content });
+  }
+
   // from：压缩切点，只载入 id ≥ from 的行。
   history(conversation: string, from?: number, before?: number, offload?: Required<OffloadConfig>): Message[] {
     return this.historyItems(conversation, from, before, offload).map(item => item.message);
@@ -262,7 +277,7 @@ export class Timeline {
   }
 
   userAnchor(item: TimelineEntry): boolean {
-    return isUserAnchor(item, this.kinds.get(item.kind)?.model);
+    return isUserAnchor(item, this.reading(item.kind).model);
   }
 
   // Only accepted-input context claims an event. Mechanism events can identify independent jobs.
@@ -270,7 +285,7 @@ export class Timeline {
     const resolved: ResolvedEntry[] = [];
     let anchor: TimelineEntry | undefined;
     for (const item of entries) {
-      if (!this.appendReading(item.kind)) {
+      if (this.reading(item.kind).model.as !== "appendToUser") {
         if (this.userAnchor(item)) anchor = item;
         resolved.push({ item });
         continue;
@@ -292,6 +307,7 @@ export class Timeline {
     const rows = selected ? this.store.listMessages(conversation, { before: through === undefined ? undefined : through + 1 }) : this.modelRows(conversation, from);
     const keep = new Set<number>();
     for (const { item, anchorId } of this.resolveAnchors(rows.map(entry))) {
+      if (!this.kinds.has(item.kind) && this.reading(item.kind).model.as === "exclude") continue;
       if (selected && (!selected.has(item.id) || (anchorId !== undefined && !selected.has(anchorId)))) continue;
       keep.add(item.id);
     }
@@ -355,6 +371,7 @@ export class Timeline {
       const group = rows.map(row => row.item);
       const { anchorId } = rows[0];
       if (anchorId !== undefined) {
+        if (!this.appendReading(group[0].kind)) continue; // The unloaded renderer cannot safely be reconstructed.
         const anchor = positions.get(anchorId)!;
         let suffix: string;
         try { suffix = this.renderAppended(group); }
@@ -370,11 +387,12 @@ export class Timeline {
         continue;
       }
       for (const item of group) {
-        const model = this.kinds.get(item.kind)?.model;
-        if (model?.as === "exclude") continue;
+        const reading = this.reading(item.kind);
+        const model = reading.model;
+        if (model.as === "exclude") continue;
         const stored = { ...item.message, content: affixContent(item.message.content, item.prefix, item.suffix) };
-        if (model?.as === "wrap") {
-          stored.content = this.sealedPrompts().get(model.promptKey, { content: textOf(stored.content) });
+        if (model.as === "wrap") {
+          stored.content = this.wrap(reading, textOf(stored.content));
         }
         if (stored.content !== item.message.content) omitTextSignature(stored);
         positions.set(item.id, messages.length);
@@ -387,24 +405,25 @@ export class Timeline {
 
   private modelRows(conversation: string, from?: number, before?: number): StoredRow[] {
     const excludeKinds = [...this.kinds].filter(([, record]) => record.model.as === "exclude").map(([id]) => id);
-    return this.store.listMessages(conversation, { excludeKinds, from, before });
+    return this.store.listMessages(conversation, { excludeKinds, from, before })
+      .filter(row => this.reading(row.kind).model.as !== "exclude");
   }
 
-  // 压缩用：内容按给模型看的读法处理、不带前后缀；没登记的种类按存的 role 原样、算看见了。
+  // Include excluded rows here because unseen rows still block compression.
   compressRows(conversation: string, from?: number, offload?: Required<OffloadConfig>): CompressRow[] {
     const entries = this.store.listMessages(conversation, { from }).map(entry);
     return this.resolveAnchors(entries).map(({ item, anchorId }) => {
-      const record = this.kinds.get(item.kind);
+      const record = this.reading(item.kind);
       const role = item.message.role;
-      const speaker: CompressRow["speaker"] = role === "tool" ? "tool" : record ? record.author : role === "user" ? "user" : "agent";
-      const model = record?.model;
+      const speaker: CompressRow["speaker"] = role === "tool" ? "tool" : record.author ?? (role === "user" ? "user" : "agent");
+      const model = record.model;
       const prompts = this.sealedPrompts();
       // 切点只看行元数据；待折叠段全是往轮，material投影不影响slice与entry的证据原文。
       const projected = offload ? elideToolMessages([item.message], prompts, offload, 1)[0] : item.message;
-      const content = model?.as === "wrap"
-        ? prompts.get(model.promptKey, { content: textOf(projected.content) })
+      const content = model.as === "wrap"
+        ? this.wrap(record, textOf(projected.content))
         : compressText(projected.content, prompts);
-      return { entry: item, seen: record?.seen ?? true, excluded: model?.as === "exclude", speaker, content, anchorId };
+      return { entry: item, seen: record.seen, excluded: model.as === "exclude", speaker, content, anchorId };
     });
   }
 
