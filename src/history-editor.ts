@@ -7,7 +7,7 @@ function forkPrefix(
 ): ReturnType<ConversationHistoryEditor["fork"]> {
   const { store, clock, summaryLifecycles } = deps;
   const selected = new Set(ids);
-  const rows = store.listMessages(from).filter(row => row.id <= through && selected.has(row.id));
+  const rows = deps.timeline.forkRows(from, undefined, selected, through);
   if (!rows.some(row => row.id === through)) throw new Error("The fork anchor is outside the selected history");
   const target = newConversationId(store, id);
   const now = clock.now();

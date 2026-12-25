@@ -672,6 +672,16 @@ Custom clocks can keep the two-argument signature.
 
 Use `agent.timeline` to read stored messages. Mechanisms declare custom
 `messageKinds` and can append their own entries through `ctx.timeline`.
+
+An `appendToUser` row attaches to the nearest preceding visible user input.
+For user-origin context, both stored event IDs must match when present.
+Retries use the accepted input ID. A missing event or a mechanism's own
+system or self event uses the nearest input. The kernel checks each row
+before grouping adjacent entries for rendering. Missing and mismatched
+anchors produce `ORPHAN_APPEND_TO_USER` via `plugs.onWarning` (by default
+a Node warning). History projection, compression and forks skip those
+rows. The raw timeline retains them. Rendering failures go to `onHookError`.
+
 For a spoken reply, choose the destination with `event.reply.to`.
 
 | Destination | What the kernel stores for the turn | Calls `onDelivered` |

@@ -98,10 +98,8 @@ export function pickUpto(rows: CompressRow[], keep: number): number | undefined 
   const blocked = rows.find(row => row.entry.id < upto && !row.seen);
   if (blocked) upto = blocked.entry.id;
   // 未见屏障可以位于user与附加行之间，切点须回退到整个输入组之前。
-  let anchor: number | undefined;
-  for (const row of rows) {
-    if (row.userAnchor) anchor = row.entry.id;
-    if (row.appendToUser && anchor !== undefined && anchor < upto && row.entry.id >= upto) upto = anchor;
+  for (const { entry, anchorId } of rows) {
+    if (anchorId !== undefined && anchorId < upto && entry.id >= upto) upto = anchorId;
   }
   return rows.some(row => row.entry.id < upto) ? upto : undefined;
 }

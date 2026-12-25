@@ -1,3 +1,4 @@
+import type { Warn } from "./warnings.js";
 import { affixContent, checkUserParts, compressText, textOf } from "./images.js";
 import { TurnError } from "./failure.js";
 import { report } from "./hooks.js";
@@ -65,8 +66,7 @@ export interface CompressRow {
   speaker: MessageAuthor | "tool";
   // 给模型看的内容。
   content: string;
-  userAnchor: boolean;
-  appendToUser: boolean;
+  anchorId?: number;
 }
 
 // 投影、写入检查、retry与压缩共用这一个判定，机制user也能成为后续附加行的边界。
@@ -74,11 +74,16 @@ function isUserAnchor(item: TimelineEntry, model: ModelReading | undefined): boo
   return item.message.role === "user" && model?.as !== "exclude" && model?.as !== "appendToUser";
 }
 
-function adjacentGroups(entries: readonly TimelineEntry[]): TimelineEntry[][] {
-  const groups: TimelineEntry[][] = [];
+interface ResolvedEntry {
+  item: TimelineEntry;
+  anchorId?: number;
+}
+
+function adjacentGroups(entries: readonly ResolvedEntry[]): ResolvedEntry[][] {
+  const groups: ResolvedEntry[][] = [];
   for (const item of entries) {
     const last = groups[groups.length - 1];
-    if (last?.[0].kind === item.kind) last.push(item);
+    if (last?.[0].item.kind === item.item.kind && last[0].anchorId === item.anchorId) last.push(item);
     else groups.push([item]);
   }
   return groups;
@@ -111,6 +116,7 @@ export class Timeline {
     private readonly store: AgentStore,
     private readonly clock: Clock,
     private readonly imageLimits: () => ImageLimits,
+    private readonly warn: Warn,
     private readonly onError?: (info: HookErrorInfo) => void,
   ) {}
 
@@ -240,7 +246,7 @@ export class Timeline {
     conversation: string, from?: number, before?: number, offload?: Required<OffloadConfig>,
     onReading?: (index: number, id: string, text: string) => void, messageIds?: (number | undefined)[],
   ): ModelViewItem[] {
-    const rows = this.visibleRows(conversation, from).filter(row => before === undefined || row.id < before);
+    const rows = this.modelRows(conversation, from, before);
     const entries = rows.map(entry);
     if (!offload) return this.projectItems(entries, onReading, messageIds);
     // dispatch的新user位于整个历史之后；先卸载原正文，避免前后缀/引用改变计量和边界。
@@ -252,11 +258,44 @@ export class Timeline {
   }
 
   visibleEntries(conversation: string, from?: number): TimelineEntry[] {
-    return this.visibleRows(conversation, from).map(entry);
+    return this.resolveAnchors(this.modelRows(conversation, from).map(entry)).map(row => row.item);
   }
 
   userAnchor(item: TimelineEntry): boolean {
     return isUserAnchor(item, this.kinds.get(item.kind)?.model);
+  }
+
+  // Only accepted-input context claims an event. Mechanism events can identify independent jobs.
+  resolveAnchors(entries: readonly TimelineEntry[]): ResolvedEntry[] {
+    const resolved: ResolvedEntry[] = [];
+    let anchor: TimelineEntry | undefined;
+    for (const item of entries) {
+      if (!this.appendReading(item.kind)) {
+        if (this.userAnchor(item)) anchor = item;
+        resolved.push({ item });
+        continue;
+      }
+      const event = item.origin?.by === "user" ? item.origin.event : undefined;
+      if (!anchor || (event !== undefined && anchor.origin?.event !== undefined && event !== anchor.origin.event)) {
+        const reason = anchor ? "the preceding user event does not match" : "no preceding user input";
+        this.warn({ code: "ORPHAN_APPEND_TO_USER", kind: item.kind, messageId: item.id,
+          conversation: item.conversation, message: `Skipping ${item.kind} row ${item.id}: ${reason}` });
+        continue;
+      }
+      resolved.push({ item, anchorId: anchor.id });
+    }
+    return resolved;
+  }
+
+  // Resolve against the original window before a selective fork can remove an anchor.
+  forkRows(conversation: string, from?: number, selected?: ReadonlySet<number>, through?: number): StoredRow[] {
+    const rows = selected ? this.store.listMessages(conversation, { before: through === undefined ? undefined : through + 1 }) : this.modelRows(conversation, from);
+    const keep = new Set<number>();
+    for (const { item, anchorId } of this.resolveAnchors(rows.map(entry))) {
+      if (selected && (!selected.has(item.id) || (anchorId !== undefined && !selected.has(anchorId)))) continue;
+      keep.add(item.id);
+    }
+    return rows.filter(row => keep.has(row.id));
   }
 
   // 从末尾分页往回找：长会话的行里可能存着原图，不能为找最近一条把整个会话读出来。
@@ -286,7 +325,7 @@ export class Timeline {
   }
 
   validateAppended(entries: readonly TimelineEntry[]): void {
-    for (const group of adjacentGroups(entries)) this.renderAppended(group);
+    for (const group of adjacentGroups(entries.map(item => ({ item })))) this.renderAppended(group.map(row => row.item));
   }
 
   private renderAppended(group: readonly TimelineEntry[]): string {
@@ -311,15 +350,12 @@ export class Timeline {
     messageIds?: (number | undefined)[]) {
     // 来源与对应的拼接同时产生，避免重跑召回渲染。
     const messages: ModelViewItem[] = [];
-    let anchor: number | undefined;
-    for (const group of adjacentGroups(entries)) {
-      const reading = this.appendReading(group[0].kind);
-      if (reading) {
-        if (anchor === undefined) {
-          report(this.onError, { at: "inputContext", hook: group[0].kind,
-            error: new Error(`Mechanism ${reading.owner} skipped message kind ${group[0].kind} because there is no preceding user input`) });
-          continue;
-        }
+    const positions = new Map<number, number>();
+    for (const rows of adjacentGroups(this.resolveAnchors(entries))) {
+      const group = rows.map(row => row.item);
+      const { anchorId } = rows[0];
+      if (anchorId !== undefined) {
+        const anchor = positions.get(anchorId)!;
         let suffix: string;
         try { suffix = this.renderAppended(group); }
         catch (error) {
@@ -341,7 +377,7 @@ export class Timeline {
           stored.content = this.sealedPrompts().get(model.promptKey, { content: textOf(stored.content) });
         }
         if (stored.content !== item.message.content) omitTextSignature(stored);
-        if (this.userAnchor(item)) anchor = messages.length;
+        positions.set(item.id, messages.length);
         messageIds?.push(item.id);
         messages.push({ kind: item.kind, message: stored, ...(item.origin?.speaker ? { speaker: item.origin.speaker } : {}) });
       }
@@ -349,16 +385,15 @@ export class Timeline {
     return messages;
   }
 
-  // 给模型看时不排除的行，原样交回；fork 按它拷窗口。
-  visibleRows(conversation: string, from?: number): StoredRow[] {
+  private modelRows(conversation: string, from?: number, before?: number): StoredRow[] {
     const excludeKinds = [...this.kinds].filter(([, record]) => record.model.as === "exclude").map(([id]) => id);
-    return this.store.listMessages(conversation, { excludeKinds, ...(from !== undefined ? { from } : {}) });
+    return this.store.listMessages(conversation, { excludeKinds, from, before });
   }
 
   // 压缩用：内容按给模型看的读法处理、不带前后缀；没登记的种类按存的 role 原样、算看见了。
   compressRows(conversation: string, from?: number, offload?: Required<OffloadConfig>): CompressRow[] {
-    return this.store.listMessages(conversation, from !== undefined ? { from } : {}).map(row => {
-      const item = entry(row);
+    const entries = this.store.listMessages(conversation, { from }).map(entry);
+    return this.resolveAnchors(entries).map(({ item, anchorId }) => {
       const record = this.kinds.get(item.kind);
       const role = item.message.role;
       const speaker: CompressRow["speaker"] = role === "tool" ? "tool" : record ? record.author : role === "user" ? "user" : "agent";
@@ -369,8 +404,7 @@ export class Timeline {
       const content = model?.as === "wrap"
         ? prompts.get(model.promptKey, { content: textOf(projected.content) })
         : compressText(projected.content, prompts);
-      return { entry: item, seen: record?.seen ?? true, excluded: model?.as === "exclude", speaker, content,
-        userAnchor: this.userAnchor(item), appendToUser: model?.as === "appendToUser" };
+      return { entry: item, seen: record?.seen ?? true, excluded: model?.as === "exclude", speaker, content, anchorId };
     });
   }
 

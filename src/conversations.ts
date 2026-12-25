@@ -44,7 +44,7 @@ export function forkView(deps: ForkDeps, from: string, options: { id?: string } 
   const id = newConversationId(store, options.id);
   const summary = store.loadSummary(from);
   const usage = usages.get(from);
-  const rows = timeline.visibleRows(from, summary?.upto);
+  const rows = timeline.forkRows(from, summary?.upto);
   const [last] = store.listMessages(from, { limit: 1 });
   const now = clock.now();
   const row: ConversationRow = { id, createdAt: now, updatedAt: now, forkFrom: from, ...(last ? { forkAt: last.id } : {}) };

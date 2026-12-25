@@ -1,3 +1,4 @@
+import { warningReporter } from "./warnings.js";
 import type { ImagePolicy, Agent, AgentManifest, AgentPlugs, ConversationRow, Message, MessageContent, ModelPort, ModelUsage, ToolCall, ToolContext, ToolResult, TurnEvent, TurnEventView, TurnHandle, TurnOutcome, UnsentImage } from "./types.js";
 import { collectHooks, eventView, liveHooks, runAfterTurn, runSessionLoad, type HookSet } from "./hooks.js";
 import {
@@ -140,7 +141,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   const id = plugs.store.getAgentId();
   // 迁移先于 mount：mount 里就能读自己的表。
   runMigrations(mechanisms, plugs.store);
-  const timeline = new Timeline(plugs.store, plugs.clock, () => imageSettings.current(), plugs.onHookError);
+  const warn = warningReporter(plugs.onWarning);
+  const timeline = new Timeline(plugs.store, plugs.clock, () => imageSettings.current(), warn, plugs.onHookError);
   const slots = new Slots();
   // 处理函数里的 agent 入口到点才调，那时 agent 已经建好。
   let agent: Agent | undefined;
