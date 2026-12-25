@@ -4,10 +4,11 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased / 0.3.1
 
-- Scoped tool execution and `ctx.fork()` to each call. Gates that finish early drain started tools and invalidate pending approvals.
+- Scoped tool execution and `ctx.fork()` to each call. A gate that returns early invalidates pending approvals. An `aroundTool` timeout racing `next()` still waits for any started tool body, so a hung tool can keep the turn open.
 - Isolated tool arguments across gates, approval, execution, observers and streams. History retains the original call.
 - **Behavior change** — Editing `call.args` and calling `next()` now fails the gate. Pass rewrites explicitly with `next(args)`. Mutating arguments inside `confirm()` returns a failed receipt and blocks approval and execution.
-- `close()` now refuses new work immediately, aborts and drains turns, tools and timers, then runs `onClose` in reverse mount order. Unblock long-running tools with `ctx.signal` instead of waiting for `onClose`.
+- `close()` now refuses new work immediately, aborts and drains turns, tools and timers, then runs `onClose` in reverse mount order. Use `ctx.signal` to unblock long-running tools.
+- During `onClose`, `delivery.post()` now rejects and `timers.set()` and `timers.cancel()` throw with `"Agent is closed"`. In 0.3.0 a post could still succeed.
 - Preserved returned tool receipts when cancellation races completion. Interrupted calls without a receipt remain unknown, and later calls stay marked as not run.
 - Made mechanism migrations, synchronous mounts and startup validation atomic. Failed SQLite upgrades now roll back schema changes, migration records and same-store writes.
 - Preserved the original cancellation reason through `aroundTool` gates for `agent.tools.run()`. Unrelated gate failures still identify the failing hook.

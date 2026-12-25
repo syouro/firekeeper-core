@@ -101,6 +101,22 @@ it("rejects dispatch throughout async shutdown and closes dependents first exact
   expect(agent.close()).toBe(closing);
 });
 
+it("refuses delivery and timer changes from inside onClose", async () => {
+  const feature = defineMechanism({ id: "demo", mount: ({ timers }) => ({
+    timerHandlers: [{ id: "demo.tick", run() {} }],
+    async onClose() {
+      await expect(agent.delivery.post({
+        id: "final", by: "system", source: "test", conversation: "c", content: "bye",
+      })).rejects.toThrow("Agent is closed");
+      expect(() => timers.set({ key: "t", handler: "demo.tick", schedule: { at: 10 } })).toThrow("Agent is closed");
+      expect(() => timers.cancel("t")).toThrow("Agent is closed");
+    },
+  }) });
+  const { agent } = assemble({ mechanisms: [feature] });
+  await agent.close();
+  expect(agent.timeline.list("c")).toEqual([]);
+});
+
 it("reports every failing close hook and preserves the first failure across repeated closes", async () => {
   const errors: string[] = [];
   const store = new SqliteStore(":memory:");

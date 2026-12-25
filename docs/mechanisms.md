@@ -112,7 +112,11 @@ IDs and writes made through that store. SQLite table ownership checks are
 case-insensitive. Changing a table outside the declaration fails the migration.
 
 Custom stores must implement synchronous `sql.transaction` with rollback and
-nested savepoints. Keep startup work short and use transactional SQL.
+nested savepoints. Inside `mount()`, use `ctx.storage.sql` for SQL work.
+Let the kernel own the transaction. Never issue raw `BEGIN` or `COMMIT`,
+or write to the same SQLite file through a separate connection. A second
+writer can block on the startup transaction and its writes would fall
+outside the rollback boundary.
 The SQLite adapter initializes its own kernel schema when the store opens,
 before agent assembly. External side effects such as file writes and network
 requests cannot be rolled back. After a successful upgrade, migration IDs
@@ -155,7 +159,11 @@ timers to abort. It waits for in-flight operations and started tool bodies,
 then runs `onClose` hooks in reverse mount order. Keep shared resources open
 until their owner receives `onClose`. A blocked tool must listen to `ctx.signal`
 to exit. Waiting for `onClose` inside a tool would deadlock shutdown.
-Repeated calls to `close()` share one promise. Close the store separately.
+Inside `onClose`, `agent.delivery.post()` rejects and `ctx.timers.set()`
+and `ctx.timers.cancel()` throw with `"Agent is closed"`. In 0.3.0 a post
+could still succeed during cleanup. Finish final deliveries and schedule
+changes before calling `close()`. Repeated calls share one promise.
+Close the store separately.
 
 ### One active agent per database
 
@@ -401,6 +409,12 @@ with the exception message. Unless the signal is aborted, `onHookError`
 receives the original value once with `at: "tool"` and `hook` set to the
 tool name. A returned `isError` does not trigger it. Treat raw exceptions as
 sensitive even when a gate filters the receipt.
+
+If an `aroundTool` gate races `next()` against a timeout, a late approval
+cannot start execution after the gate has settled. If execution already
+started, the turn waits for the tool body to finish. A gate timeout cannot
+release a turn held by a hung tool. Put deadlines on the underlying work
+and pass `ctx.signal` to operations that support cancellation.
 
 ### Confirmation sequence
 
