@@ -104,14 +104,32 @@ function copySilenceNext(
   throw new TurnError("mechanism", `Tool ${by.id} must return a plain JSON object for end.next`, by);
 }
 
-/** Assemble mechanisms and start the scheduler. Close the agent before closing its store. */
-export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
-  const access = createPromptAccess();
-  try { return assembleAgent(manifest, plugs, access); }
-  catch (error) { access.fail(); throw error; }
+interface Startup {
+  access: ReturnType<typeof createPromptAccess>;
+  timers?: Timers;
 }
 
-function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: ReturnType<typeof createPromptAccess>): Agent {
+/** Assemble mechanisms and start the scheduler. Close the agent before closing its store. */
+export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
+  if (typeof plugs.store.sql?.transaction !== "function") {
+    throw new Error("AgentStore.sql.transaction is required for atomic agent startup");
+  }
+  const startup: Startup = { access: createPromptAccess() };
+  try {
+    // Keep mechanism migrations, mount writes and all synchronous validation in one transaction.
+    const { agent, lifecycle, warn } = plugs.store.sql.transaction(() => assembleAgent(manifest, plugs, startup));
+    lifecycle.onClosed = trackSqliteAgent(plugs.store, warn);
+    return agent;
+  } catch (error) {
+    startup.access.fail();
+    // The outer commit can still fail after timers were armed (e.g. deferred foreign keys).
+    void startup.timers?.close();
+    throw error;
+  }
+}
+
+function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Startup) {
+  const { access } = startup;
   checkManifestFields(manifest);
   const { system, locale = "en" } = manifest;
   if (locale !== "en" && locale !== "zh-CN") throw new Error('manifest.locale must be "en" or "zh-CN"');
@@ -160,6 +178,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     dispatch: (event, options) => (agent as Agent).dispatch(event, options),
     post: item => (agent as Agent).delivery.post(item),
   });
+  startup.timers = timers;
   const summaryReader = { get: (conversation: string) => { const summary = plugs.store.loadSummary(conversation); return summary && structuredClone(summary); } };
   const assembly = mountMechanisms(mechanisms, { agentId: id, clock: plugs.clock, time, prompts: access.prompts, summaries: summaryReader }, mechanism => ({
     storage: storageHandle(mechanism, plugs.store, plugs.clock),
@@ -1083,15 +1102,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   };
   timeline.unregisteredKinds();
   timers.start(liveOwners);
-  try {
-    messageReadings.save(described.messageKinds, plugs.clock, new Map(described.prompts.map(p => [p.key, p.value])));
-  } catch (error) {
-    void timers.close();
-    throw error;
-  }
+  messageReadings.save(described.messageKinds, plugs.clock, new Map(described.prompts.map(p => [p.key, p.value])));
   for (const slot of slots.unusedSlots()) {
     warn({ code: "UNUSED_SLOT", slot, message: `Slot ${slot} does not appear in any turn kind layout.` });
   }
-  lifecycle.onClosed = trackSqliteAgent(plugs.store, warn);
-  return agent;
+  return { agent, lifecycle, warn };
 }

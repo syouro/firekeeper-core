@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FrozenClock } from "../src/clock.js";
-import { createAgent, defineMechanism, type AgentPlugs, type AgentManifest } from "../src/index.js";
+import { createAgent, defineMechanism, type AgentPlugs, type AgentManifest, type SqlHandle } from "../src/index.js";
 import { SqliteStore } from "../src/adapters/sqlite.js";
 
 let dir: string;
@@ -153,4 +153,111 @@ it("skips memory stores and independent files including a backup with the same a
   agents.push(start(open(copy), warn));
   expect(warn).not.toHaveBeenCalled();
   await Promise.all(agents.map(agent => agent.close()));
+});
+
+const firstMigration = {
+  id: "1",
+  up(sql: SqlHandle) {
+    sql.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes VALUES(1, 'original')");
+  },
+};
+const secondMigration = {
+  id: "2",
+  up(sql: SqlHandle) {
+    sql.exec("ALTER TABLE notes ADD COLUMN revision INTEGER DEFAULT 2; UPDATE notes SET body = 'upgraded'");
+  },
+};
+const localModel = { async *stream() {} };
+
+it.each(["mount", "layout"] as const)("rolls back migrations and writes on %s failure and reopens with v1", async stage => {
+  const path = join(dir, "upgrade.db");
+  const clock = new FrozenClock(0);
+  const v1 = defineMechanism({ id: "notes", storage: { tables: ["notes"], migrations: [firstMigration] },
+    mount: ({ storage }) => ({ exports: storage.sql.get("SELECT * FROM notes") }) });
+  const initial = open(path);
+  const original = createAgent({ mechanisms: [v1] }, { store: initial, clock, model: localModel });
+  expect(original.use(v1)).toEqual({ id: 1, body: "original" });
+  await original.close();
+  initial.close();
+
+  const store = open(path);
+  const v2 = defineMechanism({ id: "notes", storage: {
+    tables: ["notes"], migrations: [firstMigration, secondMigration],
+    keys: { version: { category: "state", scope: "agent" } },
+  }, mount({ storage }) {
+    expect(storage.sql.get("SELECT * FROM notes")).toEqual({ id: 1, body: "upgraded", revision: 2 });
+    storage.kv.set("version", 2);
+    storage.sql.transaction(() => storage.sql.run("INSERT INTO notes VALUES (2, 'mounted', 2)"));
+    if (stage === "mount") throw new Error("mount failed");
+    return {};
+  } });
+  expect(() => createAgent({
+    mechanisms: [v2], turnKinds: { chat: { layout: { system: ["missing"] } } },
+  }, { store, clock, model: localModel })).toThrow(stage === "mount" ? /mount failed/ : /unregistered slot/);
+  store.close();
+
+  const reopened = open(path);
+  const restored = createAgent({ mechanisms: [v1] }, { store: reopened, clock, model: localModel });
+  try {
+    expect(reopened.appliedMigrations("notes")).toEqual(["1"]);
+    expect(reopened.sql.all("SELECT * FROM notes")).toEqual([{ id: 1, body: "original" }]);
+    expect(reopened.readKv("agent", { owner: "notes", key: "version" })).toBeUndefined();
+  } finally { await restored.close(); }
+});
+
+it("rolls back earlier mechanisms when a later migration fails ownership validation", () => {
+  const store = open(":memory:");
+  const earlier = defineMechanism({ id: "notes", storage: { tables: ["notes"], migrations: [firstMigration] }, mount: () => ({}) });
+  const later = defineMechanism({ id: "later", storage: {
+    migrations: [{ id: "1", up(sql) { sql.exec("ALTER TABLE notes ADD COLUMN unexpected TEXT"); } }],
+  }, mount: () => ({}) });
+  expect(() => createAgent({ mechanisms: [earlier, later] }, { store, clock: new FrozenClock(0), model: localModel }))
+    .toThrow(/unowned table/);
+  expect(store.appliedMigrations("notes")).toEqual([]);
+  expect(store.schemaObjects().some(o => o.table === "notes")).toBe(false);
+});
+
+it("disarms timers and releases the database when deferred constraints fail at startup commit", async () => {
+  const store = open(join(dir, "deferred.db"));
+  const clock = new FrozenClock(0);
+  const onWarning = vi.fn();
+  const plugs = { store, clock, model: localModel, onWarning };
+  const fired = vi.fn();
+  const timer = defineMechanism({ id: "demo", mount: ({ timers }) => ({
+    exports: timers, timerHandlers: [{ id: "demo.tick", run: fired }],
+  }) });
+  const seed = createAgent({ mechanisms: [timer] }, plugs);
+  seed.use(timer).set({ key: "t", handler: "demo.tick", schedule: { at: 20 } });
+  await seed.close();
+
+  const invalid = defineMechanism({ id: "bad", storage: {
+    tables: ["parents", "children"],
+    migrations: [{ id: "1", up(sql) {
+      sql.exec("CREATE TABLE parents(id INTEGER PRIMARY KEY);" +
+        "CREATE TABLE children(parent INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED)");
+    } }],
+  }, mount({ storage }) {
+    storage.sql.run("INSERT INTO children VALUES(1)");
+    return {};
+  } });
+  expect(() => createAgent({ mechanisms: [timer, invalid] }, plugs)).toThrow(/FOREIGN KEY/i);
+  expect(store.appliedMigrations("bad")).toEqual([]);
+  clock.advance(20);
+  expect(fired).not.toHaveBeenCalled();
+  const retry = createAgent({ mechanisms: [timer] }, plugs);
+  try {
+    clock.advance(0);
+    expect(fired).toHaveBeenCalledOnce();
+    expect(onWarning).not.toHaveBeenCalled();
+  } finally { await retry.close(); }
+});
+
+it("rejects missing transaction support before any mechanism can write", () => {
+  const store = open(":memory:");
+  const mount = vi.fn(() => ({}));
+  const feature = defineMechanism({ id: "demo", mount });
+  Object.defineProperty(store.sql, "transaction", { value: undefined });
+  expect(() => createAgent({ mechanisms: [feature] }, { store, clock: new FrozenClock(0), model: localModel }))
+    .toThrow(/AgentStore.sql.transaction.*atomic/);
+  expect(mount).not.toHaveBeenCalled();
 });

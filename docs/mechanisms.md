@@ -105,9 +105,18 @@ export async function label(plugs: AgentPlugs) {
 
 Ordinary KV values must be JSON-serializable. The SQLite adapter stores
 secret strings separately in the database. Protect the database and backups.
-Each migration runs in a transaction. Schema changes outside the declared
-tables fail the migration. Table ownership is case-insensitive in SQLite.
-Mechanisms are trusted application code with access to `ctx.storage.sql`.
+`createAgent` runs mechanism migrations, synchronous `mount()` calls, startup
+checks and scheduler initialization in one store transaction. Each migration
+uses a nested savepoint. A failed startup rolls back schema changes, migration
+IDs and writes made through that store. SQLite table ownership checks are
+case-insensitive. Changing a table outside the declaration fails the migration.
+
+Custom stores must implement synchronous `sql.transaction` with rollback and
+nested savepoints. Keep startup work short and use transactional SQL.
+The SQLite adapter initializes its own kernel schema when the store opens,
+before agent assembly. External side effects such as file writes and network
+requests cannot be rolled back. After a successful upgrade, migration IDs
+remain append-only. Mechanisms have trusted access to `ctx.storage.sql`.
 
 A `PromptEntry` requires only `key` and `default`. The kernel infers placeholder
 names from the template. An explicit list must match the template exactly.
