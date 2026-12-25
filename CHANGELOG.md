@@ -12,6 +12,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking change** — `deleteMessages` also deletes linked `appendToUser` context.
   At transaction end, `editHistory` throws and rolls back newly split tool rounds,
   reporting the affected row IDs. Existing broken rounds allow unrelated edits.
+- Prefix forks retain explicitly selected unseen rows after a mechanism unloads.
 - Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
 - Automatic compression compares opening requests across turns so large tool receipts cannot trigger repeated summaries.
 - Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.

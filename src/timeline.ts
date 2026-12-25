@@ -322,7 +322,11 @@ export class Timeline {
     const byId = new Map(rows.map(row => [row.id, row]));
     const copies: StoredRow[] = [];
     for (const { item, anchorId, canonicalEvent } of this.resolveAnchors(rows.map(entry))) {
-      if (!this.kinds.has(item.kind) && this.reading(item.kind).model.as === "exclude") continue;
+      if (selected && !this.kinds.has(item.kind)) {
+        // Explicit prefix selection preserves queued rows and their compression barrier.
+        const { model, seen } = this.reading(item.kind);
+        if (seen && model.as === "exclude") continue;
+      }
       if (selected && (!selected.has(item.id) || (anchorId !== undefined && !selected.has(anchorId)))) continue;
       // Forks have no accepted-input records. Preserve the verified link on the child copy.
       const row = byId.get(item.id)!;

@@ -43,9 +43,9 @@ it("uses saved readings after a physical reopen for anchors, projection, forks a
     ]);
     await agent.conversations.fork("c", { id: "child" });
     await agent.editHistory("c", edit => edit.fork("prefix", ids.at(-1)!, ids));
-    for (const id of ["child", "prefix"]) {
-      expect(agent.timeline.list(id).map(e => e.message.content)).toEqual(["raw", "$&", "A", "linked", "B"]);
-    }
+    const contents = (id: string) => agent.timeline.list(id).map(e => e.message.content);
+    expect(contents("child")).toEqual(["raw", "$&", "A", "linked", "B"]);
+    expect(contents("prefix")).toEqual(["raw", "$&", "A", "linked", "unseen", "B"]);
     expect(await send("new")).toMatchObject({ kind: "spoke" });
     expect(requests[0].map(m => m.content)).toEqual(["raw", "<$&>", "A[linked]", "B", "hello[auto]"]);
     expect(await agent.compress.now("c")).toMatchObject({ ok: true });
@@ -120,4 +120,25 @@ it("persists only successful assemblies and uses the last registered reading", a
   await historyFixture({ mechanisms: [replacement] }, { store }).agent.close();
   expect(historyFixture({}, { store }).agent.describe().unregisteredMessageKinds[0].reading).toBe("raw");
   expect(() => historyFixture({ unregisteredMessageKind: "ignore" as never }, { store })).toThrow(/unregisteredMessageKind/);
+});
+
+it("keeps an explicitly selected unseen row and its compression barrier across unloads", async () => {
+  const { agent: initial, store } = historyFixture({ mechanisms: [notes] });
+  const ids = store.insertMessages("c", [row("A", "a"), row("QUEUED", "q", "notes.pending"), row("B", "b")], 0);
+  await initial.editHistory("c", edit => edit.fork("loaded", ids[2], ids));
+  await initial.close();
+  const { agent, requests } = historyFixture({ mechanisms: [] }, { store });
+  const fork = await agent.editHistory("c", edit => edit.fork("unloaded", ids[2], ids));
+  if (!fork.ok) throw new Error("Expected idle conversation");
+  const target = fork.value.sourceToTarget.get(ids[1]);
+  expect(target).toBeDefined();
+  for (const id of ["loaded", "unloaded"]) {
+    expect(agent.timeline.list(id).map(e => e.message.content)).toEqual(["A", "QUEUED", "B"]);
+  }
+  await agent.dispatch({ id: "new", conversation: "unloaded", turnKind: "chat", source: "test", by: "user",
+    input: { text: "next" }, reply: { to: "inline" } }).outcome;
+  expect(requests[0].map(m => m.content)).toEqual(["A", "B", "next"]);
+  expect(await agent.compress.now("unloaded")).toMatchObject({ ok: true });
+  expect(agent.compress.summary("unloaded")?.upto).toBe(target);
+  expect(JSON.stringify(requests[1])).not.toContain("QUEUED");
 });

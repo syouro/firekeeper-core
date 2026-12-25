@@ -687,6 +687,8 @@ rows. The raw timeline retains them. Rendering failures go to `onHookError`.
 After successful assembly the kernel saves each kind's reading, author and
 `seen` flag in agent KV. Unloading a mechanism leaves the original rows
 intact. Excluded rows stay hidden, and unseen rows still stop compression.
+An explicit `editHistory` prefix fork copies selected unseen rows with their
+compression barrier. A normal conversation fork copies the visible window.
 Wrapped rows use the saved template. An unloaded `appendToUser` renderer
 cannot run, so projection omits its group. Valid rows retain their links
 for deletion, forks and compression material.
