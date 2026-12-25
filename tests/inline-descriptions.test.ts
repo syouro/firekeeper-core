@@ -57,3 +57,23 @@ it("rejects duplicate generated keys and handles action placeholder rules like r
   }) });
   expect(() => assemble({ mechanisms: [invalid], turnKinds: chat })).toThrow(/action open.*placeholders/);
 });
+
+it("points to descriptionVariables for missing values and preserves a literal placeholder", () => {
+  const make = (descriptionVariables?: Record<string, string>) => defineMechanism({ id: "demo", mount: () => ({
+    tools: [{ ...base, description: "Read {{source}}", descriptionVariables }],
+  }) });
+  expect(() => assemble({ mechanisms: [make()], turnKinds: chat }))
+    .toThrow(/source.*descriptionVariables.*source: "{{source}}"/);
+  const { agent } = assemble({ mechanisms: [make({ source: "{{source}}" })], turnKinds: chat });
+  expect(agent.describe().turnKinds[0].tools[0].description).toBe("Read {{source}}");
+});
+
+it("explains the placeholder restriction for inline multi-action descriptions", () => {
+  for (const [description, action] of [["{{actions}} {{file}}", "Read"], ["{{actions}}", "Read {{file}}"]]) {
+    const feature = defineMechanism({ id: "demo", mount: () => ({
+      tools: [{ ...base, parameters, description, actions: { read: { description: action } } }],
+    }) });
+    expect(() => assemble({ mechanisms: [feature], turnKinds: chat }))
+      .toThrow(/placeholder.*descriptionVariables.*ordinary tool.*file: "{{file}}"/);
+  }
+});

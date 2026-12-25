@@ -126,6 +126,7 @@ export class Slots {
 
   // required：每类回合的 system 里都必须有的槽（装了压缩时的 recap）。
   planLayouts(kinds: Record<string, TurnKindDeclaration>, required?: string, prompts?: PromptResolver & { placeholders(key: string): string[] | undefined }): void {
+    const prependSystem = this.slots.has("system");
     const resolving = new Set<string>();
     const resolve = (kind: string): Layout => {
       const done = this.layouts.get(kind);
@@ -144,7 +145,7 @@ export class Slots {
         suffix: declared?.suffix ?? base.suffix,
       };
       const placed = this.check(kind, layout, required, prompts);
-      if (this.slots.has("system") && !placed.has("system")) layout.system = ["system", ...layout.system];
+      if (prependSystem && !placed.has("system")) layout.system = ["system", ...layout.system];
       const copied: Layout = { system: layout.system.map(copyLayoutItem), prefix: layout.prefix.map(copyLayoutItem), suffix: layout.suffix.map(copyLayoutItem) };
       resolving.delete(kind);
       this.layouts.set(kind, copied);
@@ -188,6 +189,10 @@ export class Slots {
           ids = entry.slots;
         }
         for (const id of ids) {
+          // An explicit position remains valid when the host leaves its instructions unset.
+          if (id === "system" && area === "system" && !this.slots.has(id)) {
+            this.registerKernel({ id, refresh: { mode: "snapshot" }, provide: () => undefined });
+          }
           const owned = this.slots.get(id);
           if (!owned) throw new Error(`${where}: unregistered slot: ${id}`);
           if (inArea.has(id)) throw new Error(`${where}: duplicate entry in ${area}: ${id}`);

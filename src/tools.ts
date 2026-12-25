@@ -1,3 +1,5 @@
+import { checkGrantFields } from "./assembly-fields.js";
+import { MissingPromptVariable } from "./prompts/resolver.js";
 import type { RegisteredTool } from "./mechanism.js";
 import { randomUUID } from "node:crypto";
 import type { SpokeWrite } from "./spoke-commit.js";
@@ -44,6 +46,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const positiveInteger = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 1;
 const failure = (content: string): ToolResult => ({ content, isError: true });
 
+function variableHint(name: string): string {
+  return `Set descriptionVariables on an ordinary tool. To show {{${name}}} literally, pass descriptionVariables: { ${name}: "{{${name}}}" }`;
+}
+
 function checkTool({ tool, owner, descriptionKey, actionKeys }: RegisteredTool, prompts: Prompts, kinds: ReadonlySet<string>): void {
   const where = `Tool ${tool.name} (mechanism ${owner})`;
   if (!Array.isArray(tool.turnKinds)) throw new Error(`${where}: turnKinds must be an array. Use an empty array for a grant-only tool`);
@@ -54,11 +60,18 @@ function checkTool({ tool, owner, descriptionKey, actionKeys }: RegisteredTool, 
   const properties = isRecord(tool.parameters.properties) ? tool.parameters.properties : undefined;
   if (!properties || !isRecord(properties.action)) throw new Error(`${where}: tools with actions must declare an action parameter`);
   const placeholders = [...new Set(prompts.placeholders(descriptionKey) ?? [])];
-  if (placeholders.join(",") !== "actions") throw new Error(`${where}: description ${descriptionKey} must include {{actions}} as its only placeholder`);
+  if (placeholders.join(",") !== "actions") {
+    const extra = placeholders.find(name => name !== "actions");
+    const hint = extra && tool.description !== undefined ? " " + variableHint(extra) : "";
+    throw new Error(`${where}: description ${descriptionKey} must include {{actions}} as its only placeholder.${hint}`);
+  }
   for (const [name, action] of Object.entries(tool.actions)) {
     const placeholdersOf = prompts.placeholders(actionKeys[name]);
     if (!placeholdersOf) throw new Error(`${where}: unregistered prompt for action ${name}: ${actionKeys[name]}`);
-    if (placeholdersOf.length) throw new Error(`${where}: action ${name} prompt ${actionKeys[name]} cannot contain placeholders`);
+    if (placeholdersOf.length) {
+      const hint = action.description !== undefined ? " " + variableHint(placeholdersOf[0]) : "";
+      throw new Error(`${where}: action ${name} prompt ${actionKeys[name]} cannot contain placeholders.${hint}`);
+    }
     for (const param of action.params ?? []) {
       if (param === "action" || !Object.hasOwn(properties, param)) throw new Error(`${where}: action ${name} references undeclared parameter ${param}`);
     }
@@ -81,11 +94,12 @@ function checkGrant(grant: ToolGrant, kind: string, tool: RegisteredTool | undef
 function rawSpec(projected: ProjectedTool, prompts: PromptResolver): ToolSpec {
   const { tool, actions, descriptionKey, actionKeys } = projected;
   if (!tool.actions || !actions) {
-    return {
-      name: tool.name,
-      description: prompts.get(descriptionKey, tool.descriptionVariables),
-      parameters: tool.parameters,
-    };
+    try {
+      return { name: tool.name, description: prompts.get(descriptionKey, tool.descriptionVariables), parameters: tool.parameters };
+    } catch (error) {
+      if (tool.description === undefined || !(error instanceof MissingPromptVariable)) throw error;
+      throw new Error(`${error.message}. ${variableHint(error.variable)}`, { cause: error });
+    }
   }
   const declared = tool.actions;
   const lines = actions.map(action => `- ${prompts.get(actionKeys[action])}`).join("\n");
@@ -183,6 +197,7 @@ export function planTurnKinds(
 export function narrowToolPlan(
   plan: TurnKindPlan, prompts: PromptResolver, grants?: readonly ToolGrant[],
 ): TurnKindPlan {
+  if (grants !== undefined) checkGrantFields(grants, "grants");
   const byName = grants && new Map(grants.map(grant => [grant.tool, grant]));
   const tools = new Map<string, ProjectedTool>();
   for (const [name, entry] of plan.tools) {

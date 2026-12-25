@@ -85,3 +85,17 @@ it("rejects invalid system values and ambiguous placements", () => {
   expect(() => assemble({ system: "x", turnKinds: { chat: { layout: { system: ["system", "system"] } } } })).toThrow(/duplicate/);
   expect(() => assemble({ system: "x", turnKinds: { chat: { layout: { prefix: ["system"] } } } })).toThrow(/cannot appear/);
 });
+
+it.each([undefined, "", "   "])("treats explicit system placements as empty when unset (%j)", async system => {
+  const { agent, send, requests } = assemble({ system, mechanisms: [guidance], turnKinds: {
+    chat: { layout: { system: ["system", "guide.text"] } },
+    group: { layout: { system: [{ group: "rules", slots: ["system"], open: "[", close: "]" }] } },
+    other: {},
+  } });
+  await send();
+  expect(requests[0].system).toBe("local");
+  expect(agent.context.ledger("c")?.rows[0]).toMatchObject({ slot: "system", result: "empty" });
+  await send("group");
+  expect(requests[1].system).toBeUndefined();
+  expect(agent.describe().turnKinds[2].layout.system).toEqual([]);
+});

@@ -30,3 +30,42 @@ it("allows wider host plugs and arbitrary mechanism exports", async () => {
   expect(agent.use(feature)).toEqual({ custom: true });
   expect(await send()).toMatchObject({ kind: "spoke" });
 });
+
+it("rejects misspelled compression and tool grant fields before mounting", () => {
+  const compress = { thresholdTokens: 500, keepRecentTurn: 3 };
+  const grant = { tool: "read", limits: 1 };
+  expect(() => assemble({ compress })).toThrow(/keepRecentTurn.*manifest.compress.*keepRecentTurns/);
+  expect(() => assemble({ turnKinds: { chat: { tools: [grant] } } })).toThrow(/limits.*chat.*tools\[0\].*limit/);
+  const { agent } = assemble({ turnKinds: { chat: {} } });
+  expect(() => agent.tools.catalog("chat", [grant])).toThrow(/limits.*grants.*limit/);
+});
+
+it.each([
+  [{ tools: [{ name: "read", confirms: true }] }, /confirms.*demo.*read.*confirm/],
+  [{ tools: [{ name: "read", actions: { open: { parameters: [] } } }] }, /parameters.*read.*open.*params/],
+  [{ slots: [{ id: "demo.slot", provider: () => "data" }] }, /provider.*demo.slot.*provide/],
+])("checks declaration fields with owner and correction hints (%j)", (value, pattern) => {
+  const feature = defineMechanism({ id: "demo", mount: () => value as never });
+  expect(() => assemble({ mechanisms: [feature] })).toThrow(pattern);
+});
+
+it("allows arbitrary tool schema properties and validates class instance fields on mount results", () => {
+  const feature = defineMechanism({ id: "demo", mount: () => ({ tools: [{
+    name: "read", description: "Read", parameters: { custom: true, properties: { confirms: {} } },
+    turnKinds: ["chat"], execute: async () => ({ content: "ok" }),
+  }] }) });
+  const { agent } = assemble({ mechanisms: [feature], turnKinds: { chat: {} } });
+  expect(agent.describe().turnKinds[0].tools[0].parameters.custom).toBe(true);
+  class Extra { exports = true; debug = false; }
+  const invalid = defineMechanism({ id: "extra", mount: () => new Extra() });
+  expect(() => assemble({ mechanisms: [invalid] })).toThrow(/debug.*extra.*mount/);
+});
+
+it.each([
+  async () => ({ exports: true }),
+  async () => { throw new Error("deferred failure"); },
+  () => ({ then() {} }),
+])("rejects asynchronous mount results synchronously", mount => {
+  const feature = defineMechanism({ id: "async", mount: mount as never });
+  expect(() => assemble({ mechanisms: [feature] })).toThrow(/async.*mount.*synchronously.*Promise or thenable/);
+});

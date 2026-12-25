@@ -28,6 +28,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `PromptEntry` now needs only `key` and `default`. The kernel infers placeholders and fills in inspection metadata.
 - Added `manifest.system` as a static kernel slot, first by default and positionable in system layouts.
 - Supported optional `better-sqlite3` versions `>=12.10.0 <14` and enabled `require()` on Node runtimes with synchronous ESM support.
+- **Breaking change** — Unknown fields in tool grants, compression settings, tools, actions and slots now throw. `mount()` must return registrations synchronously.
+- Empty `system` placements work with unset instructions. Inline template errors explain how to supply or escape variables.
 
 ## [0.2.1] - 2026-12-23
 

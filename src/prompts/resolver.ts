@@ -31,9 +31,15 @@ function placeholdersOf(text: string): string[] {
   return [...new Set([...text.matchAll(placeholder)].map(match => match[1]))].sort();
 }
 
+export class MissingPromptVariable extends Error {
+  constructor(key: string, readonly variable: string) {
+    super(`Prompt ${key} is missing variable: ${variable}`);
+  }
+}
+
 function renderTemplate(key: string, value: string, variables: Record<string, string | number>): string {
   return value.replace(placeholder, (_match, name: string) => {
-    if (variables[name] === undefined) throw new Error(`Prompt ${key} is missing variable: ${name}`);
+    if (!Object.hasOwn(variables, name) || variables[name] === undefined) throw new MissingPromptVariable(key, name);
     return String(variables[name]);
   });
 }
