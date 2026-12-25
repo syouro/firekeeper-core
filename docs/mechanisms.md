@@ -410,10 +410,14 @@ an unhandled rejection.
 
 1. Each gate receives an isolated argument copy. Call `next()` to preserve
    the inbound values or `next(args)` to explicitly forward a rewrite.
+   Changing `call.args` and calling `next()` fails the gate. If you edit the
+   copy, pass it explicitly with `next(call.args)`.
    The kernel snapshots the effective arguments, rechecks the action and
    gives `confirm` and `execute` separate copies. The saved tool call
    retains the model's original arguments.
-2. `tool.confirm(args)` sees the effective arguments. Return `undefined` to
+2. `tool.confirm(args)` sees the effective arguments. Changing them in place
+   produces a failed receipt before approval or execution. Normalize inputs
+   in a gate with `next(args)`. Return `undefined` from `confirm` to
    proceed, or return `{ describe, grantKey? }` to require approval.
 3. If there is no matching stored permit, the kernel awaits the turn event's
    `confirmer`. Without one, the tool stays unexecuted. Provide `grantKey`

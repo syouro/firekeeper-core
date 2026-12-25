@@ -2,6 +2,7 @@ import { checkGrantFields } from "./assembly-fields.js";
 import { MissingPromptVariable } from "./prompts/resolver.js";
 import type { RegisteredTool } from "./mechanism.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { SpokeWrite } from "./spoke-commit.js";
 import { TurnError } from "./failure.js";
 import { stripKeepParam } from "./tool-offload.js";
@@ -354,8 +355,13 @@ async function confirmAndExecute(
       return failure(message);
     };
     let confirmation: ReturnType<typeof readConfirmation>;
-    try { confirmation = readConfirmation(tool.confirm(structuredClone(approved))); }
-    catch (error) { return toolFailure(error); }
+    try {
+      const own = structuredClone(approved);
+      confirmation = readConfirmation(tool.confirm(own));
+      if (!isDeepStrictEqual(own, approved)) {
+        return block("invalid", `Tool ${tool.name} confirm() changed its arguments in place. Rewrite them in an aroundTool gate with next(args).`);
+      }
+    } catch (error) { return toolFailure(error); }
     p.event.signal?.throwIfAborted();
     if (confirmation === "invalid") return block("invalid", `Tool ${tool.name} returned an invalid confirmation declaration. The operation was not executed.`);
     if (confirmation) {
@@ -434,14 +440,18 @@ function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed
     let used = false;
     let raw: unknown;
     try {
+      const own = structuredClone(snapshot);
       raw = await hook.run({
         event: p.view,
-        call: Object.freeze({ id: call.id, name: call.name, args: structuredClone(snapshot) }),
+        call: Object.freeze({ id: call.id, name: call.name, args: own }),
         ...(p.event.signal ? { signal: p.event.signal } : {}),
-        next: next => {
+        next: nextArgs => {
           if (used) throw new Error("next can be called only once");
           used = true;
-          const work = layer(index + 1, next === undefined ? snapshot : next);
+          if (nextArgs === undefined && !isDeepStrictEqual(own, snapshot)) {
+            throw new Error("call.args was changed in place. Pass the rewrite with next(args)");
+          }
+          const work = layer(index + 1, nextArgs === undefined ? snapshot : nextArgs);
           // A gate may abandon next(). Keep its rejection observable to awaiters without an unhandled rejection.
           void work.catch(() => {});
           return work;

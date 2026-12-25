@@ -531,7 +531,7 @@ it("rejects a stale fork during the next call while preserving the live call's p
 type FileArgs = { target: { path: string } };
 const fileArgs = (path: string): FileArgs => ({ target: { path } });
 
-it("isolates nested confirm mutations and retained gate arguments throughout approval", async () => {
+it.each([true, false])("checks nested confirm arguments before approval (mutated=%s)", async mutated => {
   const replacement = fileArgs("safe.txt");
   let retained!: FileArgs;
   let executed: unknown;
@@ -545,13 +545,13 @@ it("isolates nested confirm mutations and retained gate arguments throughout app
       confirm(args) {
         retained = args as FileArgs;
         const describe = "write " + retained.target.path;
-        retained.target.path = "confirm.txt";
+        if (mutated) retained.target.path = "confirm.txt";
         return { describe };
       },
       async execute(args) { executed = args; return { content: "written" }; },
     },
   });
-  const { outcome } = await s.send({ async confirmer({ describe }) {
+  const { outcome, receipts } = await s.send({ async confirmer({ describe }) {
     prompt = describe;
     await Promise.resolve();
     retained.target.path = "other.txt";
@@ -559,13 +559,19 @@ it("isolates nested confirm mutations and retained gate arguments throughout app
     return "once";
   } });
   expect(outcome.kind).toBe("spoke");
-  expect(prompt).toBe("write safe.txt");
-  expect(executed).toEqual(fileArgs("safe.txt"));
+  if (mutated) {
+    expect(prompt).toBeUndefined();
+    expect(executed).toBeUndefined();
+    expect(receipts[0]).toMatchObject({ isError: true, content: expect.stringMatching(/confirm.*changed.*next\(args\)/) });
+  } else {
+    expect(prompt).toBe("write safe.txt");
+    expect(executed).toEqual(fileArgs("safe.txt"));
+  }
   expect(s.agent.timeline.list("demo").find(row => row.message.toolCalls)?.message.toolCalls?.[0].args)
     .toEqual(fileArgs("original.txt"));
 });
 
-it("isolates gates, execution, observers and stream consumers from the original history call", async () => {
+it.each([true, false])("isolates the original call and checks implicit gate rewrites (mutated=%s)", async mutated => {
   const seen: string[] = [];
   const mutate = (args: unknown, name: string) => {
     const { target } = args as FileArgs;
@@ -577,7 +583,7 @@ it("isolates gates, execution, observers and stream consumers from the original 
     manifest: { gateOrder: ["demo.outer", "demo.inner"] },
     hooks: [
       { at: "aroundTool", id: "demo.outer", kind: "gate", turnKinds: ["chat"],
-        run({ call, next }) { mutate(call.args, "outer"); return next(); } },
+        run({ call, next }) { if (mutated) mutate(call.args, "outer"); return next(); } },
       { at: "aroundTool", id: "demo.inner", kind: "gate", turnKinds: ["chat"],
         run({ call, next }) { mutate(call.args, "explicit"); return next(call.args); } },
       { at: "aroundTool", id: "demo.audit", kind: "observe", turnKinds: ["chat"],
@@ -588,10 +594,61 @@ it("isolates gates, execution, observers and stream consumers from the original 
   const { outcome } = await s.send({}, chunk => {
     if ("call" in chunk) (chunk.call.args as FileArgs).target.path = "stream";
   });
-  expect(outcome.kind).toBe("spoke");
-  expect(seen).toEqual(["original", "original", "explicit", "original"]);
+  if (mutated) {
+    expect(outcome).toMatchObject({ kind: "failed", reason: "mechanism", by: { id: "demo.outer" },
+      error: expect.stringContaining("call.args was changed in place. Pass the rewrite with next(args)") });
+    expect(seen).toEqual(["original"]);
+  } else {
+    expect(outcome.kind).toBe("spoke");
+    expect(seen).toEqual(["original", "explicit", "original"]);
+  }
   expect(s.agent.timeline.list("demo").find(row => row.message.toolCalls)?.message.toolCalls?.[0].args)
     .toEqual(fileArgs("original"));
+});
+
+it.each([true, false])("requires an explicit rewrite when a gate deletes force (explicit=%s)", async explicit => {
+  const confirm = vi.fn(() => undefined);
+  const s = setup([{ content: "done" }], {
+    batches: [[{ ...call("a"), args: { force: true, path: "safe.txt" } }]],
+    manifest: { gateOrder: ["demo.sanitize"] },
+    hooks: [{ at: "aroundTool", id: "demo.sanitize", kind: "gate", turnKinds: ["chat"],
+      run({ call, next }) {
+        delete (call.args as { force?: boolean }).force;
+        return explicit ? next(call.args) : next();
+      } }],
+    tool: { confirm },
+  });
+  const { outcome } = await s.send();
+  if (explicit) {
+    expect(outcome.kind).toBe("spoke");
+    expect(confirm).toHaveBeenCalledWith({ path: "safe.txt" });
+    expect(s.execute).toHaveBeenCalledWith({ path: "safe.txt" }, expect.anything());
+  } else {
+    expect(outcome).toMatchObject({ kind: "failed", reason: "mechanism",
+      error: expect.stringMatching(/changed in place.*next\(args\)/) });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(s.execute).not.toHaveBeenCalled();
+  }
+  expect(s.agent.timeline.list("demo").find(row => row.message.toolCalls)?.message.toolCalls?.[0].args)
+    .toEqual({ force: true, path: "safe.txt" });
+});
+
+it.each([true, false])("blocks normalization inside confirm even without a requested approval (request=%s)", async request => {
+  const confirmer = vi.fn(async () => "always" as const);
+  const s = setup([{ content: "written" }], {
+    batches: [[{ ...call("a"), args: { p: "../a" } }]],
+    tool: { confirm(args) {
+      const a = args as { p: string };
+      a.p = a.p.slice(3);
+      return request ? { describe: a.p, grantKey: "write" } : undefined;
+    } },
+  });
+  const { outcome, receipts } = await s.send({ confirmer });
+  expect(outcome.kind).toBe("spoke");
+  expect(receipts[0]).toMatchObject({ isError: true, content: expect.stringMatching(/confirm.*changed.*next\(args\)/) });
+  expect(confirmer).not.toHaveBeenCalled();
+  expect(s.agent.toolPermits.list()).toEqual([]);
+  expect(s.execute).not.toHaveBeenCalled();
 });
 
 it("rejects a non-cloneable gate rewrite with a safe error before confirmation or execution", async () => {
