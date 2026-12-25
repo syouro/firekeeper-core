@@ -20,7 +20,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   exactly one of `description` and `descriptionKey`. Code using
   `interface X extends ToolDefinition`, `class X implements ToolAction`
   or declaration merging must migrate. Use an intersection type for
-  extensions or `satisfies` on an object literal.
+  extensions or `satisfies` on an object literal. Review uses of
+  `Omit<ToolDefinition, ...>` and `Omit<ToolAction, ...>` too. Standard
+  `Omit` can lose the exclusivity of the description fields. Apply it
+  separately to each union member to preserve that constraint.
 - `deleteMessages` cascades to linked `appendToUser` rows, including
   hand-written context attached to the nearest input. Delete all calls and
   results in a tool round within one `editHistory` transaction. Newly split

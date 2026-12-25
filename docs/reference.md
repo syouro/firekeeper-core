@@ -207,9 +207,34 @@ passive WAL checkpoint. Await `store.backup(destinationPath)` before closing.
 See the [mechanism guide](mechanisms.md)
 for SQLite maintenance, registration, context, approvals, timers and delivery rules.
 
-For the 0.3.0 declaration checks and warning channel see
-[Assembly](mechanisms.md#declaration-checks-and-warnings). For simulated
-time, [restore the clock before assembly](mechanisms.md#timers).
+### Assembly and diagnostics
+
+The kernel rejects unknown fields on the manifest, turn kinds, layouts,
+mechanism definitions, mount results, grants, compression settings, tools,
+actions and slots. Return declarations synchronously from `mount()`. Extra
+enumerable own fields on class instances also fail these checks. Host
+plugs can carry extra fields. Collect warnings with `plugs.onWarning` and
+branch on `AgentWarningCode`. The default is `process.emitWarning`.
+[Reporter failures](mechanisms.md#declaration-checks-and-warnings) are isolated.
+
+For simulated time, save `clock.now()` and [restore the clock before
+assembly](mechanisms.md#timers). Pass `new FrozenClock(savedMs)` to
+`createAgent` so startup checks overdue timers against the restored time.
+`advance(ms)` runs due callbacks synchronously. Wait separately for any
+asynchronous work they start.
+
+The kernel puts `manifest.system` first by default. Place `"system"` in
+`layout.system` or a group to choose its position. Blank or missing text
+leaves explicit placements empty and adds no implicit slot. Inspect the
+layout and assembly with `agent.describe()` and `agent.context.ledger(conversation)`.
+
+`PromptEntry` needs only `key` and `default`. The kernel infers placeholders
+and fills in `PromptInfo` with the key as title, `Mechanism prompt` as purpose
+and `green` as level. Inline descriptions register as `<mechanism>.tool.<name>`
+with `.action.<action>` appended for actions. Ordinary tools can supply
+`descriptionVariables`, including `{ var: "{{var}}" }` for literal text.
+Tools with actions allow only `{{actions}}`. Individual action descriptions
+cannot use placeholders.
 
 ### Composing mechanisms
 

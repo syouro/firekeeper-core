@@ -68,12 +68,12 @@ it("points to descriptionVariables for missing values and preserves a literal pl
   expect(agent.describe().turnKinds[0].tools[0].description).toBe("Read {{source}}");
 });
 
-it("explains the placeholder restriction for inline multi-action descriptions", () => {
-  for (const [description, action] of [["{{actions}} {{file}}", "Read"], ["{{actions}}", "Read {{file}}"]]) {
-    const feature = defineMechanism({ id: "demo", mount: () => ({
-      tools: [{ ...base, parameters, description, actions: { read: { description: action } } }],
-    }) });
-    expect(() => assemble({ mechanisms: [feature], turnKinds: chat }))
-      .toThrow(/placeholder.*descriptionVariables.*ordinary tool.*file: "{{file}}"/);
-  }
+it.each([
+  ["{{actions}} {{file}}", "Read", /{{actions}} as its only placeholder.*Write out the text for {{file}}.*Action descriptions cannot use placeholders\.$/],
+  ["{{actions}}", "Read {{file}}", /action read.*cannot contain placeholders.*Write out the text for {{file}}\.$/],
+] as const)("explains how to fix action placeholders in %s / %s", (description, action, message) => {
+  const feature = defineMechanism({ id: "demo", mount: () => ({
+    tools: [{ ...base, parameters, description, actions: { read: { description: action } } }],
+  }) });
+  expect(() => assemble({ mechanisms: [feature], turnKinds: chat })).toThrow(message);
 });

@@ -62,15 +62,14 @@ function checkTool({ tool, owner, descriptionKey, actionKeys }: RegisteredTool, 
   const placeholders = [...new Set(prompts.placeholders(descriptionKey) ?? [])];
   if (placeholders.join(",") !== "actions") {
     const extra = placeholders.find(name => name !== "actions");
-    const hint = extra && tool.description !== undefined ? " " + variableHint(extra) : "";
+    const hint = extra ? ` Write out the text for {{${extra}}}. Action descriptions cannot use placeholders.` : "";
     throw new Error(`${where}: description ${descriptionKey} must include {{actions}} as its only placeholder.${hint}`);
   }
   for (const [name, action] of Object.entries(tool.actions)) {
     const placeholdersOf = prompts.placeholders(actionKeys[name]);
     if (!placeholdersOf) throw new Error(`${where}: unregistered prompt for action ${name}: ${actionKeys[name]}`);
     if (placeholdersOf.length) {
-      const hint = action.description !== undefined ? " " + variableHint(placeholdersOf[0]) : "";
-      throw new Error(`${where}: action ${name} prompt ${actionKeys[name]} cannot contain placeholders.${hint}`);
+      throw new Error(`${where}: action ${name} prompt ${actionKeys[name]} cannot contain placeholders. Write out the text for {{${placeholdersOf[0]}}}.`);
     }
     for (const param of action.params ?? []) {
       if (param === "action" || !Object.hasOwn(properties, param)) throw new Error(`${where}: action ${name} references undeclared parameter ${param}`);
