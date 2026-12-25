@@ -142,7 +142,8 @@ export class Slots {
         prefix: declared?.prefix ?? base.prefix,
         suffix: declared?.suffix ?? base.suffix,
       };
-      this.check(kind, layout, required, prompts);
+      const placed = this.check(kind, layout, required, prompts);
+      if (this.slots.has("system") && !placed.has("system")) layout.system = ["system", ...layout.system];
       const copied: Layout = { system: layout.system.map(copyLayoutItem), prefix: layout.prefix.map(copyLayoutItem), suffix: layout.suffix.map(copyLayoutItem) };
       resolving.delete(kind);
       this.layouts.set(kind, copied);
@@ -151,7 +152,7 @@ export class Slots {
     for (const kind of Object.keys(kinds)) resolve(kind);
   }
 
-  private check(kind: string, layout: Layout, required?: string, prompts?: PromptResolver & { placeholders(key: string): string[] | undefined }): void {
+  private check(kind: string, layout: Layout, required?: string, prompts?: PromptResolver & { placeholders(key: string): string[] | undefined }): Map<string, Area[]> {
     const where = `Layout for turn kind ${kind}`;
     // 历史被截了、摘要却不在请求里，就是无声蒸发。
     const placed = new Map<string, Area[]>();
@@ -207,6 +208,7 @@ export class Slots {
       if (mode !== "baselineDelta" && areas.length > 1) throw new Error(`${where}: slot ${id} can appear in only one area`);
     }
     if (required !== undefined && !placed.get(required)?.includes("system")) throw new Error(`${where}: compression requires system to include ${required}`);
+    return placed;
   }
 
   unusedSlots(): string[] {

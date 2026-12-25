@@ -3,7 +3,7 @@ import type { AgentManifest, LayoutDeclaration, Mechanism, Mounted, TurnKindDecl
 // Keep runtime allowlists exhaustive when the public declarations change.
 type Fields<T> = Record<keyof T, true>;
 const manifestFields: Fields<AgentManifest> = {
-  unregisteredMessageKind: true, offload: true, modelRetry: true, mechanisms: true, turnKinds: true,
+  system: true, unregisteredMessageKind: true, offload: true, modelRetry: true, mechanisms: true, turnKinds: true,
   gateOrder: true, maxToolRounds: true, compress: true, timezone: true, images: true,
 };
 const turnFields: Fields<TurnKindDeclaration> = {

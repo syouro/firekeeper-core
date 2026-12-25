@@ -705,7 +705,7 @@ export interface TurnKindDeclaration {
   tools?: ToolGrant[];
   /** Override the manifest's tool round limit. */
   maxToolRounds?: number;
-  /** Defaults to an empty layout with only history and the current input. */
+  /** Defaults to history and the current input, plus any manifest system prompt. */
   layout?: LayoutDeclaration;
 }
 
@@ -1236,6 +1236,8 @@ export interface UnregisteredMessageKindInfo {
 
 /** Static assembly configuration passed to createAgent. */
 export interface AgentManifest {
+  /** Static instructions. The kernel prepends the system slot unless explicitly placed. Blank strings are ignored. */
+  system?: string;
   /** Fallback for unregistered message kinds without a saved reading. Defaults to keep. */
   unregisteredMessageKind?: UnregisteredMessageKindPolicy;
   /** Opt into tool receipt offload and injection of the keep argument. */

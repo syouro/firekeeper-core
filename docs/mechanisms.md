@@ -630,12 +630,17 @@ for the most recent in-memory assembly, including skipped slots.
 
 ### Guidance shared across mechanisms
 
+Set `manifest.system` to share static instructions across turn kinds. The
+kernel places its `"system"` snapshot slot first unless a layout positions it
+explicitly, including inside a group. Blank and omitted values add no slot.
+The effective order appears in `describe()` and the context ledger.
+
 Have each mechanism register a `snapshot` slot such as `search.guidance`
 whose provider returns static instructions. Put shared rules in a separate
 policy mechanism. Include all three slots in the relevant turn layout,
 for example `system: [{ group: "rules", slots: ["policy.rules", "search.guidance", "mail.guidance"] }]`.
 Registering an ordinary slot without placing it in the effective layout
-is valid. It contributes neither text nor a ledger row. With compression
+is valid and emits `UNUSED_SLOT`. It contributes neither text nor a ledger row. With compression
 enabled, the required `recap` slot is checked separately.
 
 Changing group membership or toggling a mechanism can change the prompt

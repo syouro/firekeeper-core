@@ -113,6 +113,8 @@ export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
 
 function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: ReturnType<typeof createPromptAccess>): Agent {
   checkManifestFields(manifest);
+  const system = manifest.system;
+  if (system !== undefined && typeof system !== "string") throw new Error("manifest.system must be a string");
   const warn = warningReporter(plugs.onWarning);
   const messageReadings = new MessageReadings(plugs.store, manifest.unregisteredMessageKind, warn);
   const models = new ModelRequests(manifest.modelRetry, plugs);
@@ -178,6 +180,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       const summary = plugs.store.loadSummary(conversation);
       return summary ? `<recap>\n${resolver.get("compress.recapLead")}\n${summary.content}\n</recap>` : undefined;
     },
+  });
+  if (system?.trim()) slots.registerKernel({
+    id: "system", refresh: { mode: "snapshot" }, provide: () => system,
   });
   slots.register(assembly.slots);
   slots.planLayouts(manifest.turnKinds ?? {}, compressDefaults ? "recap" : undefined, prompts);

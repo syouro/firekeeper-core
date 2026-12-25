@@ -33,3 +33,55 @@ it("warns for dormant slots even without turn kinds and tolerates a failing repo
   expect(onWarning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "UNUSED_SLOT", slot: "demo.post" }));
   expect(assemble({}).warnings).toEqual([]);
 });
+
+const guidance = defineMechanism({ id: "guide", mount: () => ({
+  slots: [{ id: "guide.text", refresh: { mode: "snapshot" }, provide: () => "local" }],
+}) });
+
+it("prepends static instructions across layouts and records actual order in the ledger", async () => {
+  const layout = { system: ["guide.text"] };
+  const manifest = { system: "global", mechanisms: [guidance], turnKinds: { chat: { layout }, other: {} } };
+  const { agent, requests, send, warnings } = assemble(manifest);
+  manifest.system = "later";
+  expect(layout.system).toEqual(["guide.text"]);
+  expect(agent.describe().slots).toContainEqual({ id: "system", refresh: { mode: "snapshot" }, owner: "kernel" });
+  expect(agent.describe().turnKinds.map(k => k.layout.system)).toEqual([["system", "guide.text"], ["system"]]);
+  await send();
+  expect(requests[0].system).toBe("global\n\nlocal");
+  expect(agent.context.ledger("c")?.rows[0]).toMatchObject({
+    slot: "system", area: "system", result: "included", chars: 6, refresh: "snapshot",
+  });
+  await send("other");
+  expect(requests[1].system).toBe("global");
+  expect(warnings).toEqual([]);
+});
+
+it("honors explicit placement in groups, inherited layouts and replacements with recap", async () => {
+  const { agent, requests, send } = assemble({
+    system: "global", mechanisms: [guidance], compress: { thresholdTokens: 100 },
+    turnKinds: {
+      chat: { layout: { system: ["guide.text", CACHE_BREAK, "system", "recap"] } },
+      copy: { layout: { extends: "chat" } },
+      group: { layout: { system: [{ group: "both", slots: ["guide.text", "system"], separator: "/" }, "recap"] } },
+      replace: { layout: { extends: "chat", system: ["recap", "guide.text"] } },
+    },
+  });
+  for (const kind of ["chat", "copy", "group", "replace"]) expect((await send(kind)).kind).toBe("spoke");
+  expect(requests.map(r => r.system)).toEqual(["local\n\nglobal", "local\n\nglobal", "local/global", "global\n\nlocal"]);
+  expect(requests[0].cacheBreaks).toEqual([7]);
+  expect(agent.describe().turnKinds[3].layout.system).toEqual(["system", "recap", "guide.text"]);
+});
+
+it.each([undefined, "", "  "])("omits absent or blank system text (%j)", async system => {
+  const { agent, send, requests } = assemble({ system, turnKinds: { chat: {} } });
+  await send();
+  expect(requests[0].system).toBeUndefined();
+  expect(agent.describe().slots.map(s => s.id)).not.toContain("system");
+  expect(agent.context.ledger("c")?.rows).toEqual([]);
+});
+
+it("rejects invalid system values and ambiguous placements", () => {
+  expect(() => assemble({ system: 123 as never })).toThrow(/manifest.system.*string/);
+  expect(() => assemble({ system: "x", turnKinds: { chat: { layout: { system: ["system", "system"] } } } })).toThrow(/duplicate/);
+  expect(() => assemble({ system: "x", turnKinds: { chat: { layout: { prefix: ["system"] } } } })).toThrow(/cannot appear/);
+});

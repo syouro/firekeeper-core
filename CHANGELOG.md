@@ -23,6 +23,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added `UNUSED_SLOT` warnings for mechanism slots absent from every resolved layout.
 - Tools and actions accept inline `description` templates as an alternative to `descriptionKey`.
 - `PromptEntry` now needs only `key` and `default`. The kernel infers placeholders and fills in inspection metadata.
+- Added `manifest.system` as a static kernel slot, first by default and positionable in system layouts.
 
 ## [0.2.1] - 2026-12-23
 
