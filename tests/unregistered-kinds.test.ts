@@ -142,3 +142,32 @@ it("keeps an explicitly selected unseen row and its compression barrier across u
   expect(agent.compress.summary("unloaded")?.upto).toBe(target);
   expect(JSON.stringify(requests[1])).not.toContain("QUEUED");
 });
+
+it.each([
+  ["invalid JSON", "{"],
+  ["invalid shape", JSON.stringify({ author: "system", seen: false, model: { as: "raw" } })],
+  ["missing wrapper", JSON.stringify({ author: "system", seen: true, model: { as: "wrap" } })],
+])("keeps corrupt saved readings hidden and unseen (%s)", async (_, value) => {
+  const { agent: initial, store } = historyFixture({ mechanisms: [notes] });
+  const [, barrier] = store.insertMessages("c", [
+    row("A", "a"), row("sensitive", "q", "notes.pending"), row("B", "b"),
+  ], 0);
+  await initial.close();
+  const key = { owner: "kernel", key: "message-kind:notes.pending" };
+  store.writeKv("agent", key, value, 0);
+  const { agent, send, requests, warnings } = historyFixture({ mechanisms: [], unregisteredMessageKind: "error" }, { store });
+  expect(agent.describe().unregisteredMessageKinds).toEqual([
+    { id: "notes.pending", seen: false, source: "saved", reading: "exclude" },
+  ]);
+  expect(await send("new")).toMatchObject({ kind: "spoke" });
+  expect(requests[0].map(m => m.content)).toEqual(["A", "B", "hello"]);
+  await agent.conversations.fork("c", { id: "child" });
+  expect(agent.timeline.list("child", { kinds: ["notes.pending"] })).toEqual([]);
+  expect(await agent.compress.now("c")).toMatchObject({ ok: true });
+  expect(agent.compress.summary("c")?.upto).toBe(barrier);
+  expect(JSON.stringify(requests[1])).not.toContain("sensitive");
+  expect(warnings).toEqual([expect.objectContaining({
+    code: "CORRUPT_MESSAGE_KIND_READING", kind: "notes.pending", message: expect.stringContaining("exclude"),
+  })]);
+  expect(store.readKv("agent", key)).toBe(value);
+});

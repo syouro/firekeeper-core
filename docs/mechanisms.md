@@ -698,7 +698,10 @@ to `"keep"` (the default, using the stored role), `"exclude"` or `"error"`.
 The last option fails reads that require a reading while allowing raw
 timeline inspection. Check `agent.describe().unregisteredMessageKinds` for
 each stored kind's source, reading and visibility. The kernel emits
-`UNREGISTERED_MESSAGE_KIND` once per missing kind per agent.
+`UNREGISTERED_MESSAGE_KIND` once per missing kind per agent. If the saved
+reading is corrupt, the agent emits `CORRUPT_MESSAGE_KIND_READING` instead,
+excludes those rows and treats them as unseen. The stored value stays
+intact until the kind is registered again.
 
 For a spoken reply, choose the destination with `event.reply.to`.
 

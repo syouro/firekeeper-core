@@ -12,13 +12,16 @@ export interface Reading {
   template?: string;
 }
 
-function decode(id: string, text: string): Reading {
-  const saved = JSON.parse(text) as Reading;
+function decode(text: string): Reading | undefined {
+  let saved: Reading;
+  try { saved = JSON.parse(text) as Reading; }
+  catch { return undefined; }
   if (typeof saved?.seen !== "boolean" || !["user", "agent", "system"].includes(saved.author ?? "")
     || !["raw", "exclude", "wrap", "appendToUser"].includes(saved.model?.as)
     || (!saved.seen && saved.model.as !== "exclude")
-    || (saved.model.as === "wrap" && typeof saved.template !== "string")) {
-    throw new Error(`Invalid saved reading for message kind ${id}`);
+    || (saved.model.as === "appendToUser" && saved.author !== "system")
+    || (saved.model.as === "wrap" && (typeof saved.template !== "string" || typeof saved.model.promptKey !== "string"))) {
+    return undefined;
   }
   return saved;
 }
@@ -51,15 +54,21 @@ export class MessageReadings {
     const known = this.missing.get(id);
     if (known) return known;
     const text = this.store.readKv("agent", address(id));
+    const saved = text === undefined ? undefined : decode(text);
     const reading: Reading = text === undefined
       ? { seen: true, model: { as: this.policy === "keep" ? "raw" : "exclude" } }
-      : decode(id, text);
+      : saved ?? { seen: false, model: { as: "exclude" } };
     const info: UnregisteredMessageKindInfo = {
       id, source: text === undefined ? "policy" : "saved", seen: reading.seen,
       reading: text === undefined ? this.policy : reading.model.as,
     };
     const record = { info, reading };
     this.missing.set(id, record);
+    if (text !== undefined && !saved) {
+      this.warn({ code: "CORRUPT_MESSAGE_KIND_READING", kind: id,
+        message: `Invalid saved reading for unregistered message kind ${id}. Using exclude with seen: false.` });
+      return record;
+    }
     const detail = info.reading === "appendToUser" ? " (renderer unavailable, omitted from model projection)" : "";
     this.warn({ code: "UNREGISTERED_MESSAGE_KIND", kind: id,
       message: `Unregistered message kind ${id}: ${info.source} reading ${info.reading}${detail}` });

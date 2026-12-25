@@ -14,6 +14,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reporting the affected row IDs. Existing broken rounds allow unrelated edits.
 - Prefix forks retain explicitly selected unseen rows after a mechanism unloads.
 - Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
+- Corrupt saved readings emit `CORRUPT_MESSAGE_KIND_READING` and keep rows hidden and unseen.
 - Automatic compression compares opening requests across turns so large tool receipts cannot trigger repeated summaries.
 - Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.
 - Warned when multiple active agents share one SQLite file in the same process.
