@@ -92,7 +92,9 @@ try {
 edits enforce linked context and tool rounds. Read the [migration notes](CHANGELOG.md)
 for the tool type changes and other compatibility details.
 
-**In 0.3.1**, use `next(args)` in an `aroundTool` gate for argument rewrites, since implicit in-place changes fail the call.
+**In 0.3.1**, pass argument rewrites with `next(args)`. Editing `call.args` in an
+`aroundTool` gate and calling `next()` fails the whole turn. Changing arguments
+inside `confirm()` fails only that tool call.
 
 ## Learn more
 
