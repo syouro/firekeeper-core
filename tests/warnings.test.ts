@@ -1,7 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
+import type { AgentPlugs, AgentWarning, AgentWarningCode } from "../src/index.js";
 import { warningReporter } from "../src/warnings.js";
 
-const warning = { code: "TEST_WARNING", message: "test", conversation: "c" };
+const warning: AgentWarning = { code: "ORPHAN_APPEND_TO_USER", message: "test", conversation: "c" };
 afterEach(() => { vi.restoreAllMocks(); });
 
 it("forwards structured warnings to the host instead of Node", () => {
@@ -25,4 +26,13 @@ it("isolates throwing and rejecting hosts", async () => {
   expect(() => warningReporter(fail)(warning)).not.toThrow();
   warningReporter(async () => fail())(warning);
   await Promise.resolve();
+});
+
+it("exports the exact warning codes received by host callbacks", () => {
+  type CallbackWarning = Parameters<NonNullable<AgentPlugs["onWarning"]>>[0];
+  expectTypeOf<CallbackWarning["code"]>().toEqualTypeOf<AgentWarningCode>();
+  expectTypeOf<AgentWarningCode>().toEqualTypeOf<
+    "ORPHAN_APPEND_TO_USER" | "UNREGISTERED_MESSAGE_KIND" | "CORRUPT_MESSAGE_KIND_READING"
+    | "COMPRESSION_THRESHOLD_BELOW_BASELINE" | "SQLITE_MULTIPLE_AGENTS"
+  >();
 });

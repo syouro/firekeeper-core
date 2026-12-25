@@ -1332,9 +1332,16 @@ export type TurnDiagnostic = { eventId: string; conversation: string } & (
       selection?: Readonly<ModelSelectionDiagnostic>; actualModel?: string }
 );
 
-/** Non-fatal kernel diagnostic. Branch on code, not the human-readable message. */
+/** Stable identifiers for non-fatal kernel diagnostics. */
+export type AgentWarningCode =
+  | "ORPHAN_APPEND_TO_USER"
+  | "UNREGISTERED_MESSAGE_KIND"
+  | "CORRUPT_MESSAGE_KIND_READING"
+  | "COMPRESSION_THRESHOLD_BELOW_BASELINE"
+  | "SQLITE_MULTIPLE_AGENTS";
+
 export interface AgentWarning {
-  code: string;
+  code: AgentWarningCode;
   message: string;
   conversation?: string;
   messageId?: number;

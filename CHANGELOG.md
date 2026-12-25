@@ -4,7 +4,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased / 0.3.0
 
-- Added `plugs.onWarning` for coded diagnostics. The default uses `process.emitWarning`.
+- Added `plugs.onWarning` for coded diagnostics and exported the `AgentWarningCode`
+  union. The default uses `process.emitWarning`.
 - Kept retry context written by `afterTurn` linked to the accepted input across forks.
 - History, compression and forks skip orphan `appendToUser` context.
   Rows without a preceding user now report through `onWarning` (previously
