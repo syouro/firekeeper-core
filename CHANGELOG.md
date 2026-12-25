@@ -2,6 +2,10 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased / 0.3.0
+
+- Added `plugs.onWarning` for coded diagnostics. The default uses `process.emitWarning`.
+
 ## [0.2.1] - 2026-12-23
 
 ### Added

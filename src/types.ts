@@ -1316,8 +1316,19 @@ export type TurnDiagnostic = { eventId: string; conversation: string } & (
       selection?: Readonly<ModelSelectionDiagnostic>; actualModel?: string }
 );
 
+/** Non-fatal kernel diagnostic. Branch on code, not the human-readable message. */
+export interface AgentWarning {
+  code: string;
+  message: string;
+  conversation?: string;
+  messageId?: number;
+  kind?: string;
+}
+
 /** Host-provided ports, routing policies and observation callbacks. */
 export interface AgentPlugs {
+  /** Replaces process.emitWarning. Reporter exceptions and rejections are isolated. */
+  onWarning?(warning: Readonly<AgentWarning>): void;
   /** Select a history image policy based on the current turn and available tools. */
   readUserImageOffload?(input: Readonly<TurnModelInput & { tools: readonly string[] }>):
     UserImageOffloadConfig | false | undefined;
