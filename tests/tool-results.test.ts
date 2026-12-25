@@ -689,3 +689,42 @@ it.each(["succeeded", "failed", "unknown"] as const)("records %s accurately when
     { message: { toolCallId: "b" }, data: { toolOutcome: "not_run" } },
   ]);
 });
+
+it.each(["default", "custom", "gate abort", "gate failure"])("preserves cancellation identity through external tool gates (%s)", async mode => {
+  const controller = new AbortController();
+  const execute = vi.fn<ToolDefinition["execute"]>(async (_, ctx) => {
+    controller.abort(mode === "default" ? undefined : new Error("cancelled by caller"));
+    ctx.signal!.throwIfAborted();
+    return { content: "unreachable" };
+  });
+  const s = setup([], {
+    manifest: { gateOrder: ["demo.outer", "demo.inner"] },
+    hooks: [
+      { at: "aroundTool", id: "demo.outer", kind: "gate", turnKinds: ["chat"], run: ({ next }) => next() },
+      { at: "aroundTool", id: "demo.inner", kind: "gate", turnKinds: ["chat"],
+        run({ next }) {
+          if (mode.startsWith("gate")) {
+            controller.abort();
+            if (mode === "gate abort") throw new DOMException("operation aborted", "AbortError");
+            throw new Error("unrelated failure");
+          }
+          return next();
+        } },
+    ],
+    tool: { execute },
+  });
+  s.agent.conversations.create("demo");
+  const work = s.agent.tools.run({
+    conversation: "demo", turnKind: "chat", source: "test", signal: controller.signal,
+    grants: [{ tool: "show" }], call: { name: "show", args: {} },
+  });
+  const error = await work.catch(reason => reason);
+  if (mode === "gate failure") {
+    expect(error).toMatchObject({ reason: "mechanism", by: { id: "demo.inner" },
+      message: expect.stringContaining("unrelated failure") });
+  } else {
+    expect(error).toBe(controller.signal.reason);
+    if (mode !== "custom") expect(error.name).toBe("AbortError");
+  }
+  expect(execute).toHaveBeenCalledTimes(mode.startsWith("gate") ? 0 : 1);
+});

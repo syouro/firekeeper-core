@@ -458,6 +458,10 @@ function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed
         },
       });
     } catch (error) {
+      const signal = p.event.signal;
+      if (signal?.aborted && (Object.is(error, signal.reason) || (error instanceof Error && error.name === "AbortError"))) {
+        throw signal.reason;
+      }
       // 里层 gate 的错经 next 传上来：文字照旧带外层前缀，by 指向真正出错的那个。
       throw new TurnError("mechanism", `aroundTool hook ${hook.id} failed: ${errorText(error)}`, error instanceof TurnError && error.by ? error.by : by);
     }

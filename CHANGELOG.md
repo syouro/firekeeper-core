@@ -10,6 +10,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `close()` now refuses new work immediately, aborts and drains turns, tools and timers, then runs `onClose` in reverse mount order. Unblock long-running tools with `ctx.signal` instead of waiting for `onClose`.
 - Preserved returned tool receipts when cancellation races completion. Interrupted calls without a receipt remain unknown, and later calls stay marked as not run.
 - Made mechanism migrations, synchronous mounts and startup validation atomic. Failed SQLite upgrades now roll back schema changes, migration records and same-store writes.
+- Preserved the original cancellation reason through `aroundTool` gates for `agent.tools.run()`. Unrelated gate failures still identify the failing hook.
 
 ## [0.3.0] - 2026-12-25
 
