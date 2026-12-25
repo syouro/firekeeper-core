@@ -242,8 +242,8 @@ export class Timeline {
     return this.readings.inventory(this.kinds);
   }
 
-  private reading(kind: string): Reading {
-    return this.kinds.get(kind) ?? this.readings.read(kind);
+  private reading(kind: string, purpose?: "model" | "delete"): Reading {
+    return this.kinds.get(kind) ?? this.readings.read(kind, purpose);
   }
 
   private wrap(reading: Reading, content: string): string {
@@ -281,12 +281,13 @@ export class Timeline {
   }
 
   // Only accepted-input context claims an event. Mechanism events can identify independent jobs.
-  resolveAnchors(entries: readonly TimelineEntry[]): ResolvedEntry[] {
+  resolveAnchors(entries: readonly TimelineEntry[], purpose?: "model" | "delete"): ResolvedEntry[] {
     const resolved: ResolvedEntry[] = [];
     let anchor: TimelineEntry | undefined;
     for (const item of entries) {
-      if (this.reading(item.kind).model.as !== "appendToUser") {
-        if (this.userAnchor(item)) anchor = item;
+      const { model } = this.reading(item.kind, purpose);
+      if (model.as !== "appendToUser") {
+        if (isUserAnchor(item, model)) anchor = item;
         resolved.push({ item });
         continue;
       }

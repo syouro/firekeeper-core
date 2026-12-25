@@ -66,9 +66,9 @@ export class MessageReadings {
     return record;
   }
 
-  read(id: string): Reading {
+  read(id: string, purpose: "model" | "delete" = "model"): Reading {
     const { reading, info } = this.discover(id);
-    if (info.reading === "error") throw new Error(`Unregistered message kind ${id} has no saved reading`);
+    if (purpose === "model" && info.reading === "error") throw new Error(`Unregistered message kind ${id} has no saved reading`);
     return reading;
   }
 

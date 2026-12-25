@@ -33,33 +33,37 @@ function forkPrefix(
 }
 
 // IDs are local to one assistant tool batch. Never match a later round's receipt.
-function checkToolRounds(entries: readonly TimelineEntry[]): void {
+function brokenToolRows(entries: readonly TimelineEntry[]): Set<number> {
+  const broken = new Set<number>();
   const pending = new Set<string>();
-  let event: string | undefined;
-  for (const { id, message, origin } of entries) {
+  let assistant: TimelineEntry | undefined;
+  for (const item of entries) {
+    const { id, message, origin } = item;
     if (message.role === "tool") {
-      if (!message.toolCallId || !pending.delete(message.toolCallId)
-        || (event !== undefined && origin?.event !== undefined && origin.event !== event)) {
-        throw new Error(`Orphan tool result at row ${id}. Delete the entire tool round together`);
-      }
+      const event = assistant?.origin?.event;
+      if (!message.toolCallId || (event !== undefined && origin?.event !== undefined && origin.event !== event)
+        || !pending.delete(message.toolCallId)) broken.add(id);
       continue;
     }
-    if (pending.size) break;
+    if (assistant && pending.size) broken.add(assistant.id);
+    pending.clear();
+    assistant = undefined;
     if (message.role === "assistant" && message.toolCalls?.length) {
-      event = origin?.event;
+      assistant = item;
       for (const call of message.toolCalls) {
-        if (pending.has(call.id)) throw new Error(`Duplicate tool call in tool round at row ${id}`);
+        if (pending.has(call.id)) broken.add(id);
         pending.add(call.id);
       }
     }
   }
-  if (pending.size) throw new Error("Split tool round. Delete the assistant calls and all their results together");
+  if (assistant && pending.size) broken.add(assistant.id);
+  return broken;
 }
 
 export function historyEditor(deps: ForkDeps, conversation: string, changed: () => void) {
   const { store, summaryLifecycles, timeline } = deps;
-  let deleted = false;
-  let links: Map<number, number[]> | undefined;
+  let previousBreaks: Set<number> | undefined;
+  const links = new Map<number, number[]>();
   const editor: ConversationHistoryEditor = {
     replaceText(id, content) {
       const [row] = store.messagesByIds(conversation, [id]);
@@ -80,21 +84,23 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
     },
     deleteMessages(ids) {
       if (ids && !ids.length) return;
-      if (ids) {
-        if (!links) {
-          links = new Map();
-          for (const { item, anchorId } of timeline.resolveAnchors(timeline.reader().list(conversation))) {
+      if (!previousBreaks) {
+        const entries = timeline.reader().list(conversation);
+        previousBreaks = brokenToolRows(entries);
+        if (ids) {
+          for (const { item, anchorId } of timeline.resolveAnchors(entries, "delete")) {
             if (anchorId === undefined) continue;
             const group = links.get(anchorId) ?? [];
             group.push(item.id);
             links.set(anchorId, group);
           }
         }
+      }
+      if (ids) {
         const expanded = new Set(ids);
         for (const id of ids) for (const linked of links.get(id) ?? []) expanded.add(linked);
         store.deleteMessages(conversation, [...expanded]);
       } else store.deleteMessages(conversation);
-      deleted = true;
       changed();
     },
     invalidateSummary(revisions) {
@@ -114,7 +120,12 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
   return {
     editor,
     validate() {
-      if (deleted && store.hasConversation(conversation)) checkToolRounds(timeline.reader().list(conversation));
+      if (!previousBreaks || !store.hasConversation(conversation)) return;
+      const broken = brokenToolRows(timeline.reader().list(conversation));
+      for (const id of previousBreaks) broken.delete(id);
+      if (broken.size) {
+        throw new Error(`Split tool round at row(s) ${[...broken].join(", ")}. Delete the assistant calls and all results together`);
+      }
     },
   };
 }
