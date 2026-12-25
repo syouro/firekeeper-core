@@ -609,3 +609,26 @@ it("rejects a non-cloneable gate rewrite with a safe error before confirmation o
   expect(confirm).not.toHaveBeenCalled();
   expect(s.execute).not.toHaveBeenCalled();
 });
+
+it.each(["succeeded", "failed", "unknown"] as const)("records %s accurately when cancellation coincides with tool completion", async status => {
+  const controller = new AbortController();
+  const execute = vi.fn(async () => {
+    controller.abort();
+    if (status === "unknown") throw new Error("unfinished");
+    return { content: "receipt #17", isError: status === "failed" };
+  });
+  const s = setup([], { batches: [[call("a"), call("b")]], tool: { execute } });
+  const turn = s.agent.dispatch({
+    id: "event", conversation: "demo", turnKind: "chat", by: "user", source: "test",
+    signal: controller.signal, input: { text: "hello" }, reply: { to: "inline" },
+  }, { recordToolOutcomes: true, stream: false });
+  expect(await turn.outcome).toMatchObject({ kind: "failed", reason: "cancelled" });
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(s.requests).toHaveLength(1);
+  const rows = s.agent.timeline.list("demo", { kinds: ["tool"] });
+  expect(rows).toMatchObject([
+    { message: { toolCallId: "a", content: status === "unknown" ? expect.stringContaining("No result was recorded") : "receipt #17" },
+      data: { toolOutcome: status } },
+    { message: { toolCallId: "b" }, data: { toolOutcome: "not_run" } },
+  ]);
+});

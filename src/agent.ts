@@ -641,11 +641,13 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
         startedCalls.add(call.id);
         stream.push({ type: "tool_start", call });
         const ran = await runToolCall(call, { ...pipeline, context: callContext(calls, index) });
-        event.signal?.throwIfAborted();
         const { result, entry } = ran;
         // 只认第一个 end；同批后面的调用不再执行，否则结果要丢，就是没有记录的副作用。
         // end 只能由 execute 带出：管线自己的结果没有它，gate 也改不了。
-        if (entry && result.end !== undefined) { ended = { end: result.end, tool: call.name, owner: entry.owner }; break; }
+        if (entry && result.end !== undefined && !event.signal?.aborted) {
+          ended = { end: result.end, tool: call.name, owner: entry.owner };
+          break;
+        }
         // 工具图不合法只标未送达：工具已经执行，副作用不能因此作废。
         const toolContent = checkToolContent(result.content, budget, imagePolicy);
         if (toolContent === undefined) throw new TurnError("mechanism", `Tool ${call.name} returned invalid content`, entry ? { id: call.name, mechanism: entry.owner } : undefined);
@@ -662,6 +664,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           previews.add(receipt, images, keep);
         }
         toolOutcomes?.set(receipt, result.isError ? "failed" : "succeeded");
+        // Interrupted history can now distinguish this known result from a call still in progress.
+        event.signal?.throwIfAborted();
         const displayParts = options?.stream && options.stream.includeToolStart && Array.isArray(toolContent)
           ? toolContent.map(part => part.type === "image" ? null : part.text) : undefined;
         stream.push({ type: "tool_result", call, content: textOf(toolContent), ...toolImageCounts(toolContent),

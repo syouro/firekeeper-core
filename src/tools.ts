@@ -330,8 +330,10 @@ async function confirmAndExecute(
   p.event.signal?.throwIfAborted();
   const { tool } = entry;
   const toolFailure = (error: unknown): ToolResult => {
+    // A cancelled execution that threw never returned a receipt. Preserve the unknown outcome.
+    p.event.signal?.throwIfAborted();
     const content = errorText(error);
-    if (!p.event.signal?.aborted) report(p.onHookError, { at: "tool", hook: tool.name, error });
+    report(p.onHookError, { at: "tool", hook: tool.name, error });
     return failure(content);
   };
   // next 里的新参数照样过动作检查。
