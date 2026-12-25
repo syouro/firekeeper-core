@@ -68,17 +68,18 @@ it("allows manual compression and honors a changed threshold during a pause", as
   expect(count()).toBe(3);
 });
 
+const receipt = "x".repeat(2400);
+const feature = defineMechanism({ id: "probe", mount: () => ({
+  prompts: [{ key: "probe.read", title: "Read", purpose: "Test", level: "green", default: "Read", placeholders: [] }],
+  tools: [{ name: "read", descriptionKey: "probe.read", turnKinds: ["chat"], parameters: { type: "object" },
+    execute: async () => ({ content: receipt }) }],
+}) });
+
 it.each([
   { offload: {}, thresholdTokens: 1000 },
   { offload: undefined, thresholdTokens: 1000 },
   { offload: {}, thresholdTokens: 1700 },
 ])("compares opening requests across tool turns with $offload and threshold $thresholdTokens", async ({ offload, thresholdTokens }) => {
-  const receipt = "x".repeat(2400);
-  const feature = defineMechanism({ id: "probe", mount: () => ({
-    prompts: [{ key: "probe.read", title: "Read", purpose: "Test", level: "green", default: "Read", placeholders: [] }],
-    tools: [{ name: "read", descriptionKey: "probe.read", turnKinds: ["chat"], parameters: { type: "object" },
-      execute: async () => ({ content: receipt }) }],
-  }) });
   let summaries = 0;
   let opening = 1496;
   const priorReceipts: unknown[] = [];
@@ -111,4 +112,29 @@ it.each([
   expect(summaries).toBe(1);
   await send("14");
   expect(summaries).toBe(2);
+});
+
+it("continues compressing over 40 tool turns when only final answers report usage", async () => {
+  let turns = 0;
+  const compressed: number[] = [];
+  const { send, warnings } = historyFixture({
+    mechanisms: [feature], compress: { thresholdTokens: 1000, keepRecentTurns: 6, maxSummaryChars: 100 },
+  }, {
+    model: { async *stream({ messages }) {
+      if (messages.at(-1)?.role === "user") {
+        turns++;
+        yield { type: "tool_call", call: { name: "read", args: {}, id: "call" } };
+        return;
+      }
+      yield { type: "content", delta: "answer" };
+      yield { type: "metadata", model: "chat", usage: { inputTokens: 1000 + 50 * turns, outputTokens: 1 } };
+    } },
+    selectCompressionModel: () => ({ async *stream() {
+      compressed.push(turns + 1);
+      yield { type: "content", delta: "summary" };
+    } }),
+  });
+  for (let i = 1; i <= 40; i++) expect(await send(String(i))).toMatchObject({ kind: "spoke" });
+  expect(compressed).toEqual([8, 14, 20, 26, 32, 38]);
+  expect(warnings).toHaveLength(compressed.length);
 });

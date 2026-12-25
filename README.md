@@ -382,11 +382,11 @@ the threshold and eligible older history. It cannot bound a running tool loop.
 Limit large tool results and leave room for the next request.
 
 Automatic compression stops before a `seen: false` row and keeps an input
-and its attached context together. After compression the agent compares the opening
-request of each turn with the first measured opening request after the
-summary. Tool receipts added later in a turn do not count toward growth.
+and its attached context together. After compression the agent compares the first
+reported input count of each turn with the first measured input after the
+summary. If tool calls omit usage, the final answer can supply that count.
 Automatic compression waits for growth of at least 25% of the threshold,
-or for the opening input to cross from at or below the threshold to above
+or for the measured input to cross from at or below the threshold to above
 it. A baseline above the threshold emits `COMPRESSION_THRESHOLD_BELOW_BASELINE`.
 The baseline is local to the conversation in this process. Manual compression
 stays available.

@@ -42,10 +42,14 @@ it("uses saved readings after a physical reopen for anchors, projection, forks a
       { id: "notes.wrapped", seen: true, source: "saved", reading: "wrap" },
     ]);
     await agent.conversations.fork("c", { id: "child" });
-    await agent.editHistory("c", edit => edit.fork("prefix", ids.at(-1)!, ids));
+    const fork = await agent.editHistory("c", edit => edit.fork("prefix", ids.at(-1)!, ids));
+    if (!fork.ok) throw new Error("Expected idle conversation");
+    expect(fork.value.sourceToTarget.get(ids[3])).toBe(agent.timeline.list("prefix")[3].id);
     const contents = (id: string) => agent.timeline.list(id).map(e => e.message.content);
     expect(contents("child")).toEqual(["raw", "$&", "A", "linked", "B"]);
-    expect(contents("prefix")).toEqual(["raw", "$&", "A", "linked", "unseen", "B"]);
+    expect(contents("prefix")).toEqual(["raw", "$&", "A", "private", "linked", "unseen", "B"]);
+    await agent.conversations.fork("prefix", { id: "visible" });
+    expect(contents("visible")).toEqual(contents("child"));
     expect(await send("new")).toMatchObject({ kind: "spoke" });
     expect(requests[0].map(m => m.content)).toEqual(["raw", "<$&>", "A[linked]", "B", "hello[auto]"]);
     expect(await agent.compress.now("c")).toMatchObject({ ok: true });

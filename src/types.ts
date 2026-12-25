@@ -1340,6 +1340,7 @@ export type AgentWarningCode =
   | "COMPRESSION_THRESHOLD_BELOW_BASELINE"
   | "SQLITE_MULTIPLE_AGENTS";
 
+/** Non-fatal kernel diagnostic. Branch on the stable code because the message may change. */
 export interface AgentWarning {
   code: AgentWarningCode;
   message: string;

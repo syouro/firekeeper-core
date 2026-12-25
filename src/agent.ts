@@ -522,6 +522,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     };
     const allowEmptyReply = declared.allowEmptyReply && reply.to === "caller";
     // 从 Hearth loopCore 抽取：工具轮扩展消息，达到上限后不给工具再收尾一次。
+    let openingObserved = false;
     for (let round = 0; round <= maxRounds; round++) {
       event.signal?.throwIfAborted();
       // 用户拒绝之后不再给工具：让她用话回应，而不是换个法子再试。
@@ -579,7 +580,10 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           modelSignatures = signatures;
           if (metadata.usage) {
             addUsage(metadata.usage);
-            if (round === 0) compressor?.observeInput(event.conversation, metadata.usage.inputTokens);
+            if (!openingObserved) {
+              compressor?.observeInput(event.conversation, metadata.usage.inputTokens);
+              openingObserved = true;
+            }
             usages.set(event.conversation, { ...metadata.usage, updatedAt: plugs.clock.now() });
           }
           stream.push(metadata);
