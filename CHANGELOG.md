@@ -5,6 +5,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased / 0.3.1
 
 - Scoped tool execution and `ctx.fork()` to each call. Gates that finish early drain started tools and invalidate pending approvals.
+- Isolated tool arguments across gates, approval, execution, observers and streams. Use `next(args)` for explicit rewrites. History retains the original call.
 
 ## [0.3.0] - 2026-12-25
 

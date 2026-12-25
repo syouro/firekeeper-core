@@ -4,7 +4,7 @@ import { SystemClock } from "../src/clock.js";
 import {
   checkUserParts, createAgent, defineMechanism, IMAGE_MEDIA_TYPES, MAX_IMAGE_BASE64, MAX_TURN_BASE64,
   MAX_USER_IMAGES, MAX_TOOL_IMAGES, ModelRequestError, type AgentManifest, type HookDeclaration, type HookErrorInfo,
-  type Message, type ModelPort, type ToolDefinition, type ToolResult, type TurnChunk, type TurnEvent,
+  type Message, type ModelPort, type ToolCall, type ToolDefinition, type ToolResult, type TurnChunk, type TurnEvent,
 } from "../src/index.js";
 
 const image = (data = "AAAA") => ({ type: "image" as const, mediaType: "image/png", data });
@@ -17,7 +17,7 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
 
 function setup(results: ToolResult[], options: {
-  vision?: boolean; manifest?: AgentManifest; batches?: ReturnType<typeof call>[][];
+  vision?: boolean; manifest?: AgentManifest; batches?: ToolCall[][];
   tool?: Partial<Omit<ToolDefinition, "description" | "descriptionKey">>; hooks?: HookDeclaration[]; fallback?: boolean;
 } = {}) {
   const errors: HookErrorInfo[] = [];
@@ -53,13 +53,16 @@ function setup(results: ToolResult[], options: {
     onHookError(info) { errors.push(info); throw new Error("observer failed"); },
   });
   cleanup.push(async () => { try { await agent.close(); } finally { store.close(); } });
-  async function send(event: Partial<TurnEvent> = {}) {
+  async function send(event: Partial<TurnEvent> = {}, inspect?: (chunk: TurnChunk) => void) {
     const turn = agent.dispatch({
       id: "event", conversation: "demo", turnKind: "chat", by: "user", source: "test",
       input: { text: "hello" }, reply: { to: "inline" }, ...event,
     }, { stream: { includeToolStart: true } });
     const receipts: Extract<TurnChunk, { type: "tool_result" }>[] = [];
-    for await (const chunk of turn.stream) if (chunk.type === "tool_result") receipts.push(chunk);
+    for await (const chunk of turn.stream) {
+      inspect?.(chunk);
+      if (chunk.type === "tool_result") receipts.push(chunk);
+    }
     const outcome = await turn.outcome;
     const history = agent.timeline.list("demo", { kinds: ["tool"] }).map(row => row.message);
     return { outcome, receipts, history };
@@ -523,4 +526,86 @@ it("rejects a stale fork during the next call while preserving the live call's p
   expect(stale).toThrow(/only during tool execution/);
   expect(s.agent.timeline.list("live", { kinds: ["tool"] }).map(row => row.message.content))
     .toEqual(["first", expect.stringContaining("branched at this call"), expect.stringContaining("after the branch point")]);
+});
+
+type FileArgs = { target: { path: string } };
+const fileArgs = (path: string): FileArgs => ({ target: { path } });
+
+it("isolates nested confirm mutations and retained gate arguments throughout approval", async () => {
+  const replacement = fileArgs("safe.txt");
+  let retained!: FileArgs;
+  let executed: unknown;
+  let prompt: string | undefined;
+  const s = setup([], {
+    batches: [[{ ...call("a"), args: fileArgs("original.txt") }]],
+    manifest: { gateOrder: ["demo.rewrite"] },
+    hooks: [{ at: "aroundTool", id: "demo.rewrite", kind: "gate", turnKinds: ["chat"],
+      run({ next }) { return next(replacement); } }],
+    tool: {
+      confirm(args) {
+        retained = args as FileArgs;
+        const describe = "write " + retained.target.path;
+        retained.target.path = "confirm.txt";
+        return { describe };
+      },
+      async execute(args) { executed = args; return { content: "written" }; },
+    },
+  });
+  const { outcome } = await s.send({ async confirmer({ describe }) {
+    prompt = describe;
+    await Promise.resolve();
+    retained.target.path = "other.txt";
+    replacement.target.path = "gate.txt";
+    return "once";
+  } });
+  expect(outcome.kind).toBe("spoke");
+  expect(prompt).toBe("write safe.txt");
+  expect(executed).toEqual(fileArgs("safe.txt"));
+  expect(s.agent.timeline.list("demo").find(row => row.message.toolCalls)?.message.toolCalls?.[0].args)
+    .toEqual(fileArgs("original.txt"));
+});
+
+it("isolates gates, execution, observers and stream consumers from the original history call", async () => {
+  const seen: string[] = [];
+  const mutate = (args: unknown, name: string) => {
+    const { target } = args as FileArgs;
+    seen.push(target.path);
+    target.path = name;
+  };
+  const s = setup([], {
+    batches: [[{ ...call("a"), args: fileArgs("original") }]],
+    manifest: { gateOrder: ["demo.outer", "demo.inner"] },
+    hooks: [
+      { at: "aroundTool", id: "demo.outer", kind: "gate", turnKinds: ["chat"],
+        run({ call, next }) { mutate(call.args, "outer"); return next(); } },
+      { at: "aroundTool", id: "demo.inner", kind: "gate", turnKinds: ["chat"],
+        run({ call, next }) { mutate(call.args, "explicit"); return next(call.args); } },
+      { at: "aroundTool", id: "demo.audit", kind: "observe", turnKinds: ["chat"],
+        run({ call }) { mutate(call.args, "observer"); } },
+    ],
+    tool: { async execute(args) { mutate(args, "execute"); return { content: "done" }; } },
+  });
+  const { outcome } = await s.send({}, chunk => {
+    if ("call" in chunk) (chunk.call.args as FileArgs).target.path = "stream";
+  });
+  expect(outcome.kind).toBe("spoke");
+  expect(seen).toEqual(["original", "original", "explicit", "original"]);
+  expect(s.agent.timeline.list("demo").find(row => row.message.toolCalls)?.message.toolCalls?.[0].args)
+    .toEqual(fileArgs("original"));
+});
+
+it("rejects a non-cloneable gate rewrite with a safe error before confirmation or execution", async () => {
+  const confirm = vi.fn();
+  const s = setup([], {
+    manifest: { gateOrder: ["demo.invalid"] },
+    hooks: [{ at: "aroundTool", id: "demo.invalid", kind: "gate", turnKinds: ["chat"],
+      run({ next }) { return next({ secret: () => "private" }); } }],
+    tool: { confirm },
+  });
+  const { outcome, history } = await s.send();
+  expect(outcome.kind).toBe("spoke");
+  expect(history[0].content).toBe("Arguments for tool show must be structured-cloneable");
+  expect(s.errors).toMatchObject([{ at: "tool", hook: "show", error: expect.any(TypeError) }]);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(s.execute).not.toHaveBeenCalled();
 });

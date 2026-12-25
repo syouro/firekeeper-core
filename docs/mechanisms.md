@@ -390,8 +390,11 @@ Keep `tool.confirm` synchronous. An async function returns a Promise, which
 is an invalid confirmation declaration. A rejected Promise can also cause
 an unhandled rejection.
 
-1. The tool gate can stop the call or pass replacement arguments to `next`.
-   The kernel checks the action again after a rewrite.
+1. Each gate receives an isolated argument copy. Call `next()` to preserve
+   the inbound values or `next(args)` to explicitly forward a rewrite.
+   The kernel snapshots the effective arguments, rechecks the action and
+   gives `confirm` and `execute` separate copies. The saved tool call
+   retains the model's original arguments.
 2. `tool.confirm(args)` sees the effective arguments. Return `undefined` to
    proceed, or return `{ describe, grantKey? }` to require approval.
 3. If there is no matching stored permit, the kernel awaits the turn event's

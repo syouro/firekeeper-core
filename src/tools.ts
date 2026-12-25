@@ -325,7 +325,7 @@ function confirmRequest(
 
 // 最里层：确认（看 gate 改过的参数）再执行。
 async function confirmAndExecute(
-  entry: ProjectedTool, call: ToolCall, args: unknown, p: PipelineContext, executed: ToolExecution,
+  entry: ProjectedTool, call: ToolCall, approved: unknown, p: PipelineContext, executed: ToolExecution,
 ): Promise<ToolResult> {
   p.event.signal?.throwIfAborted();
   const { tool } = entry;
@@ -336,13 +336,13 @@ async function confirmAndExecute(
   };
   // next 里的新参数照样过动作检查。
   if (entry.actions) {
-    const action = isRecord(args) ? args.action : undefined;
+    const action = isRecord(approved) ? approved.action : undefined;
     if (typeof action !== "string" || !entry.actions.includes(action)) {
       return failure(p.prompts.get("tools.actionUnavailable", { name: tool.name, action: String(action), actions: entry.actions.join(" / ") }));
     }
   }
   if (p.externalGuard && p.externalGuard(Object.freeze({
-    id: call.id, name: call.name, args: structuredClone(args),
+    id: call.id, name: call.name, args: structuredClone(approved),
   })) !== true) {
     return failure(p.prompts.get("tools.unknown", { name: call.name }));
   }
@@ -352,7 +352,7 @@ async function confirmAndExecute(
       return failure(message);
     };
     let confirmation: ReturnType<typeof readConfirmation>;
-    try { confirmation = readConfirmation(tool.confirm(args)); }
+    try { confirmation = readConfirmation(tool.confirm(structuredClone(approved))); }
     catch (error) { return toolFailure(error); }
     p.event.signal?.throwIfAborted();
     if (confirmation === "invalid") return block("invalid", `Tool ${tool.name} returned an invalid confirmation declaration. The operation was not executed.`);
@@ -364,7 +364,7 @@ async function confirmAndExecute(
         if (!confirmer) return block("unattended", p.prompts.get("tools.unattended", { describe }));
         let decision: unknown;
         try {
-          decision = await confirmer(confirmRequest(p, call, args, confirmation));
+          decision = await confirmer(confirmRequest(p, call, approved, confirmation));
         } catch (error) {
           // 异常文本可能包含宿主信息，甚至恰好是 "once" 或 "always"。
           report(p.onHookError, { at: "confirmer", hook: tool.name, error });
@@ -392,12 +392,12 @@ async function confirmAndExecute(
     }
   }
   p.event.signal?.throwIfAborted();
-  const executionId = p.execution?.start({ ...call, args });
+  const executionId = p.execution?.start({ ...call, args: structuredClone(approved) });
   executed.ran = true;
   const writes: SpokeWrite[] | undefined = p.spokeWrites ? [] : undefined;
   let output: ToolResult;
   try {
-    executed.body = executeTool(tool, args, p, writes, executed);
+    executed.body = executeTool(tool, structuredClone(approved), p, writes, executed);
     output = await executed.body;
     if (!isRecord(output)) throw new TypeError(`Tool ${tool.name} returned an invalid result`);
   } catch (error) {
@@ -418,7 +418,15 @@ function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed
   const layer = async (index: number, args: unknown): Promise<ToolResult> => {
     p.event.signal?.throwIfAborted();
     if (!executed.open) throw new Error("Tool call was already settled");
-    if (index === p.gates.length) return confirmAndExecute(entry, call, args, p, executed);
+    // Snapshot synchronously on entry. A gate can retain and mutate its next(args) input at any time.
+    let snapshot: unknown;
+    try { snapshot = structuredClone(args); }
+    catch (cause) {
+      const error = new TypeError(`Arguments for tool ${call.name} must be structured-cloneable`, { cause });
+      report(p.onHookError, { at: "tool", hook: call.name, error });
+      return failure(error.message);
+    }
+    if (index === p.gates.length) return confirmAndExecute(entry, call, snapshot, p, executed);
     const { hook, owner } = p.gates[index];
     const by = { id: hook.id, mechanism: owner };
     let used = false;
@@ -426,12 +434,12 @@ function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed
     try {
       raw = await hook.run({
         event: p.view,
-        call: Object.freeze({ id: call.id, name: call.name, args }),
+        call: Object.freeze({ id: call.id, name: call.name, args: structuredClone(snapshot) }),
         ...(p.event.signal ? { signal: p.event.signal } : {}),
         next: next => {
           if (used) throw new Error("next can be called only once");
           used = true;
-          const work = layer(index + 1, next === undefined ? args : next);
+          const work = layer(index + 1, next === undefined ? snapshot : next);
           // A gate may abandon next(). Keep its rejection observable to awaiters without an unhandled rejection.
           void work.catch(() => {});
           return work;

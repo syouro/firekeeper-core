@@ -142,7 +142,10 @@ export function report(onError: ((info: HookErrorInfo) => void) | undefined, inf
 export async function runToolObservers(hooks: Owned<ToolObserveHook>[], ctx: Parameters<ToolObserveHook["run"]>[0], onError?: (info: HookErrorInfo) => void): Promise<void> {
   for (const { hook } of hooks) {
     if (!hook.turnKinds.includes(ctx.event.turnKind)) continue;
-    try { await hook.run({ ...ctx, result: { ...ctx.result } }); }
+    try {
+      const call = Object.freeze({ ...ctx.call, args: structuredClone(ctx.call.args) });
+      await hook.run({ ...ctx, call, result: { ...ctx.result } });
+    }
     catch (error) { report(onError, { hook: hook.id, at: "aroundTool", error }); }
   }
 }

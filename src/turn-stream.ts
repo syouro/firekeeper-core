@@ -54,7 +54,10 @@ export class TurnStream implements AsyncIterable<TurnChunk> {
     if (chunk.type === "tool_start" && !this.includeToolStart) return;
     if (chunk.type === "input_accepted" && !this.includeAcceptedInput) return;
     let bytes: number;
-    try { bytes = Buffer.byteLength(JSON.stringify(chunk), "utf8"); }
+    try {
+      if ("call" in chunk) chunk = { ...chunk, call: structuredClone(chunk.call) };
+      bytes = Buffer.byteLength(JSON.stringify(chunk), "utf8");
+    }
     catch { this.fail("chunk-size-error"); return; }
     if (bytes > this.maxBufferedBytes || (!this.waiting &&
       (this.pending.length >= this.maxBufferedChunks || this.bufferedBytes + bytes > this.maxBufferedBytes))) {
