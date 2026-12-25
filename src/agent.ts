@@ -1,3 +1,4 @@
+import { checkManifestFields } from "./assembly-fields.js";
 import { trackSqliteAgent } from "./adapters/sqlite-agents.js";
 import { MessageReadings } from "./message-readings.js";
 import { warningReporter } from "./warnings.js";
@@ -111,6 +112,7 @@ export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
 }
 
 function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: ReturnType<typeof createPromptAccess>): Agent {
+  checkManifestFields(manifest);
   const warn = warningReporter(plugs.onWarning);
   const messageReadings = new MessageReadings(plugs.store, manifest.unregisteredMessageKind, warn);
   const models = new ModelRequests(manifest.modelRetry, plugs);

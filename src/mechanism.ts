@@ -1,3 +1,4 @@
+import { checkDefinitionFields, checkMountedFields } from "./assembly-fields.js";
 import type { HookDeclaration, Mechanism, MechanismStorage, MechanismSwitch, MechanismStorageHandle, MessageKindDeclaration, MountContext, Mounted, PromptEntry, SlotDeclaration, TimerHandlerDeclaration, TimelineHandle, ToolDefinition } from "./types.js";
 import { validToolName } from "./tool-name.js";
 import type { LifecycleHookAt } from "./agent-lifecycle.js";
@@ -16,6 +17,7 @@ export function defineMechanism<E = undefined>(definition: {
   description?: string;
   mount(ctx: MountContext): Mounted<E>;
 }): Mechanism<E> {
+  checkDefinitionFields(definition);
   return {
     id: definition.id, needs: definition.needs ?? [], storage: definition.storage ?? {},
     ...(definition.switch !== undefined ? { switch: definition.switch } : {}),
@@ -97,6 +99,7 @@ export function mountMechanisms(
     let mounted: Mounted<unknown>;
     try { mounted = mechanism.mount(ctx); }
     catch (error) { throw new Error(`Failed to mount mechanism ${mechanism.id}: ${message(error)}`); }
+    checkMountedFields(mechanism.id, mounted);
     exported.set(mechanism.id, { mechanism, value: mounted.exports });
     const { onClose, beforeConversationRemove, afterConversationRemove } = mounted;
     if (onClose) lifecycle.onClose.unshift({ owner: mechanism.id, run: () => onClose.call(mounted) });

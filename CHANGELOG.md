@@ -19,6 +19,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Automatic compression compares the first reported input count per turn, even when only final answers report usage.
 - Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.
 - Warned when multiple active agents share one SQLite file in the same process.
+- **Breaking change** — Unknown fields in the manifest, turn kinds, layouts, `defineMechanism` and `mount()` results now throw. Extra host plugs remain valid.
 
 ## [0.2.1] - 2026-12-23
 
