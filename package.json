@@ -26,6 +26,7 @@
   "homepage": "https://github.com/syouro/firekeeper-core#readme",
   "files": [
     "dist/src",
+    "examples/chat-tool.mjs",
     "README.md",
     "README.zh-CN.md",
     "CHANGELOG.md",
