@@ -37,27 +37,26 @@
   "exports": {
     ".": {
       "types": "./dist/src/index.d.ts",
-      "import": "./dist/src/index.js"
+      "default": "./dist/src/index.js"
     },
     "./clock": {
       "types": "./dist/src/clock.d.ts",
-      "import": "./dist/src/clock.js"
+      "default": "./dist/src/clock.js"
     },
     "./adapters/openai": {
       "types": "./dist/src/adapters/openai-compatible.d.ts",
-      "import": "./dist/src/adapters/openai-compatible.js"
+      "default": "./dist/src/adapters/openai-compatible.js"
     },
     "./adapters/sqlite": {
       "types": "./dist/src/adapters/sqlite.d.ts",
-      "import": "./dist/src/adapters/sqlite.js"
+      "default": "./dist/src/adapters/sqlite.js"
     },
     "./prompts/en": {
       "types": "./dist/src/prompts/en.d.ts",
-      "import": "./dist/src/prompts/en.js"
+      "default": "./dist/src/prompts/en.js"
     },
     "./package.json": {
       "types": "./package.json",
-      "import": "./package.json",
       "default": "./package.json"
     }
   },
@@ -71,7 +70,7 @@
     "openai": "6.38.0"
   },
   "peerDependencies": {
-    "better-sqlite3": "12.10.0"
+    "better-sqlite3": ">=12.10.0 <14"
   },
   "peerDependenciesMeta": {
     "better-sqlite3": {

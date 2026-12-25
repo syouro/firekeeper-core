@@ -28,7 +28,9 @@ Firekeeper 是用 TypeScript 写的 Agent 微内核。**机制**是注册到核�
 
 ## 安装
 
-使用 **Node.js 22+ 和 ES 模块（ESM）**。在应用目录下安装核心包。
+使用 **Node.js 22+**。所有 JavaScript 入口共用一份 ES 模块构建。
+在已启用同步加载 ESM 的 Node.js 版本（如 22.22.0）上，CommonJS 可直接
+使用 `require()`。其他情况下可使用动态 `import()`。
 
 ```sh
 npm install firekeeper-core
@@ -38,7 +40,7 @@ SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:
 下面两个本地示例都用到了它。
 
 ```sh
-npm install better-sqlite3@12.10.0
+npm install "better-sqlite3@>=12.10.0 <14"
 ```
 
 如果找不到原生绑定，检查安装日志和 `npm config get ignore-scripts`。若当前 npm

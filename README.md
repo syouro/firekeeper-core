@@ -28,7 +28,9 @@ Host  -- dispatch(event) -->  Firekeeper  -- stream / outcome -->  Host
 
 ## Install
 
-Use **Node.js 22+ and ES modules (ESM)**. Install the package in your application.
+Use **Node.js 22+**. All JavaScript entry points use one ES module build.
+CommonJS callers can use `require()` on Node versions with synchronous ESM
+loading enabled, including Node 22.22.0. Otherwise use dynamic `import()`.
 
 ```sh
 npm install firekeeper-core
@@ -38,7 +40,7 @@ The SQLite adapter requires the optional native driver, including for
 `:memory:` databases. Both local examples use it.
 
 ```sh
-npm install better-sqlite3@12.10.0
+npm install "better-sqlite3@>=12.10.0 <14"
 ```
 
 If the native binding is missing, check the install log and
@@ -402,6 +404,7 @@ use JavaScript string units.
 ## Development & license
 
 Run `npm install`, `npm run typecheck`, `npm test` and `npm run build` in a
-source checkout. The tests need no API keys.
+source checkout. Run `node tests/package-smoke.mjs` after building to verify
+the package entry points on Node 22.22.0. The tests need no API keys.
 
 [Apache-2.0](https://github.com/syouro/firekeeper-core/blob/main/LICENSE) · [NOTICE](https://github.com/syouro/firekeeper-core/blob/main/NOTICE)

@@ -27,6 +27,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tools and actions accept inline `description` templates as an alternative to `descriptionKey`.
 - `PromptEntry` now needs only `key` and `default`. The kernel infers placeholders and fills in inspection metadata.
 - Added `manifest.system` as a static kernel slot, first by default and positionable in system layouts.
+- Supported optional `better-sqlite3` versions `>=12.10.0 <14` and enabled `require()` on Node runtimes with synchronous ESM support.
 
 ## [0.2.1] - 2026-12-23
 
