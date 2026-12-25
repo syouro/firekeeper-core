@@ -78,6 +78,7 @@ type Provided = { ok: true; content?: string } | { ok: false };
 
 export class Slots {
   private readonly slots = new Map<string, OwnedSlot>();
+  private readonly placedSlots = new Set<string>();
   private readonly layouts = new Map<string, Layout>();
   private readonly states = new Map<string, ConversationState>();
   private readonly ledgers = new Map<string, ContextLedgerEntry>();
@@ -199,12 +200,18 @@ export class Slots {
       }
     }
     for (const [id, areas] of placed) {
+      this.placedSlots.add(id);
       const mode = this.slots.get(id)?.slot.refresh.mode;
       const both = areas.includes("system") && areas.includes("prefix");
       if (mode === "baselineDelta" && !both) throw new Error(`${where}: baselineDelta slot ${id} must appear in both system and prefix`);
       if (mode !== "baselineDelta" && areas.length > 1) throw new Error(`${where}: slot ${id} can appear in only one area`);
     }
     if (required !== undefined && !placed.get(required)?.includes("system")) throw new Error(`${where}: compression requires system to include ${required}`);
+  }
+
+  unusedSlots(): string[] {
+    return [...this.slots].filter(([id, slot]) => slot.owner !== "kernel" && !this.placedSlots.has(id))
+      .map(([id]) => id);
   }
 
   seal(): void { this.sealed = true; }

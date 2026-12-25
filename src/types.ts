@@ -1334,6 +1334,7 @@ export type TurnDiagnostic = { eventId: string; conversation: string } & (
 
 /** Stable identifiers for non-fatal kernel diagnostics. */
 export type AgentWarningCode =
+  | "UNUSED_SLOT"
   | "ORPHAN_APPEND_TO_USER"
   | "UNREGISTERED_MESSAGE_KIND"
   | "CORRUPT_MESSAGE_KIND_READING"
@@ -1343,6 +1344,7 @@ export type AgentWarningCode =
 /** Non-fatal kernel diagnostic. Branch on the stable code because the message may change. */
 export interface AgentWarning {
   code: AgentWarningCode;
+  slot?: string;
   message: string;
   conversation?: string;
   messageId?: number;

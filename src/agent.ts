@@ -1096,6 +1096,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     void timers.close();
     throw error;
   }
+  for (const slot of slots.unusedSlots()) {
+    warn({ code: "UNUSED_SLOT", slot, message: `Slot ${slot} does not appear in any turn kind layout.` });
+  }
   lifecycle.onClosed = trackSqliteAgent(plugs.store, warn);
   return agent;
 }
