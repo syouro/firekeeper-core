@@ -1,6 +1,6 @@
 {
   "name": "firekeeper-core",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Composable TypeScript agent kernel for Node.js",
   "keywords": [
     "agent",
