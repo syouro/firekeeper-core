@@ -6,7 +6,9 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Added `plugs.onWarning` for coded diagnostics. The default uses `process.emitWarning`.
 - Kept retry context written by `afterTurn` linked to the accepted input across forks.
-- Skipped orphan `appendToUser` context in history, compression and forks.
+- History, compression and forks skip orphan `appendToUser` context.
+  Rows without a preceding user now report through `onWarning` (previously
+  `onHookError`). Each agent warns once per orphan row.
 - **Breaking change** — `deleteMessages` also deletes linked `appendToUser` context.
   At transaction end, `editHistory` throws and rolls back newly split tool rounds,
   reporting the affected row IDs. Existing broken rounds allow unrelated edits.

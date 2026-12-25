@@ -113,6 +113,7 @@ export function turnRows(messages: Message[], origin: MessageOrigin, affixes: Tu
 export class Timeline {
   private kinds = new Map<string, KindRecord>(KERNEL_KINDS.map(role => [role, { owner: KERNEL_OWNER, author: role === "user" ? "user" : "agent", seen: true, role, model: { as: "raw" }, becomes: new Set() }]));
   private prompts?: PromptResolver;
+  private readonly warnedOrphans = new Set<number>();
 
   constructor(
     private readonly store: AgentStore,
@@ -303,6 +304,8 @@ export class Timeline {
         }
       }
       if (!anchor || mismatch) {
+        if (this.warnedOrphans.has(item.id)) continue;
+        this.warnedOrphans.add(item.id);
         const reason = anchor ? "the preceding user event does not match" : "no preceding user input";
         this.warn({ code: "ORPHAN_APPEND_TO_USER", kind: item.kind, messageId: item.id,
           conversation: item.conversation, message: `Skipping ${item.kind} row ${item.id}: ${reason}` });

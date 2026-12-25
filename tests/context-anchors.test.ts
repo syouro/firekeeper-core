@@ -114,3 +114,19 @@ it("links retry afterTurn context in the parent and both forks without copying r
   await agent.editHistory("c", edit => edit.deleteMessages([ids[0]]));
   expect(agent.timeline.list("c", { kinds: ["notes.ref"] })).toEqual([]);
 });
+
+it("warns once per orphan across repeated turns, compression and forks, independently per agent", async () => {
+  const onHookError = vi.fn();
+  const { agent, send, warnings, store } = historyFixture({}, { onHookError });
+  const [first, , second] = store.insertMessages("c", [
+    row("missing", "a", "refs.item"), row("B", "b"), row("mismatch", "a", "refs.item"),
+  ], 0);
+  for (const id of ["one", "two", "three"]) expect(await send(id)).toMatchObject({ kind: "spoke" });
+  await agent.conversations.fork("c");
+  expect(warnings.map(w => w.messageId)).toEqual([first, second]);
+  expect(onHookError).not.toHaveBeenCalled();
+  await agent.close();
+  const reopened = historyFixture({}, { store });
+  await reopened.agent.compress.now("c");
+  expect(reopened.warnings.map(w => w.messageId)).toEqual([first, second]);
+});

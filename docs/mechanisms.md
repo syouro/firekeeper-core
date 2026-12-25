@@ -680,8 +680,8 @@ Forks use the accepted event ID on copies of retry-linked context because
 retry records stay in the parent. A missing event or a mechanism's own
 system or self event uses the nearest input. The kernel checks each row
 before grouping adjacent entries for rendering. Missing and mismatched
-anchors produce `ORPHAN_APPEND_TO_USER` via `plugs.onWarning` (by default
-a Node warning). History projection, compression and forks skip those
+anchors produce `ORPHAN_APPEND_TO_USER` once per row per agent via
+`plugs.onWarning` (by default a Node warning). History projection, compression and forks skip those
 rows. The raw timeline retains them. Rendering failures go to `onHookError`.
 
 After successful assembly the kernel saves each kind's reading, author and
