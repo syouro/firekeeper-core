@@ -1,4 +1,3 @@
-import { placeholdersOf } from "./prompts/resolver.js";
 import { checkDefinitionFields, checkMountedFields } from "./assembly-fields.js";
 import type { HookDeclaration, Mechanism, MechanismStorage, MechanismSwitch, MechanismStorageHandle, MessageKindDeclaration, MountContext, Mounted, PromptEntry, SlotDeclaration, TimerHandlerDeclaration, TimelineHandle, ToolDefinition } from "./types.js";
 import { validToolName } from "./tool-name.js";
@@ -45,7 +44,7 @@ function descriptionKey(
   const value = description !== undefined ? description : descriptionKey;
   if (typeof value !== "string" || !value.trim()) throw new Error(`${key} requires a nonempty description or descriptionKey`);
   if (description === undefined) return value;
-  prompts.push({ key, default: value, title: key, purpose: "Tool description", level: "green", placeholders: placeholdersOf(value) });
+  prompts.push({ key, default: value, purpose: "Tool description" });
   return key;
 }
 

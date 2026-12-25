@@ -555,10 +555,14 @@ export interface MechanismStorageHandle {
 /** A named prompt template, its variables and display metadata. */
 export interface PromptEntry {
   key: string;
-  title: string;
-  purpose: string;
-  level: "green" | "yellow" | "red";
-  placeholders: string[];
+  /** Defaults to the prompt key. */
+  title?: string;
+  /** Defaults to a generic mechanism prompt label. */
+  purpose?: string;
+  /** Defaults to green. */
+  level?: "green" | "yellow" | "red";
+  /** Inferred from the default template when omitted. */
+  placeholders?: string[];
   default: string;
 }
 
@@ -1802,7 +1806,7 @@ export interface HookInfo {
 }
 
 /** Prompt metadata and resolved template. */
-export interface PromptInfo extends PromptEntry {
+export interface PromptInfo extends Required<PromptEntry> {
   owner: string;
   overridden: boolean;
   /** Effective template before variable substitution. */

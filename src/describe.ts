@@ -16,7 +16,7 @@ interface DescribeInput {
   plans: Map<string, TurnKindPlan>;
   kinds: MessageKindInfo[];
   gateOrder: string[];
-  prompts: { entry: PromptEntry; overridden: boolean; value: string }[];
+  prompts: { entry: Required<PromptEntry>; overridden: boolean; value: string }[];
 }
 
 // 参数表最终以 JSON 发给模型：按 JSON 往返，交回的就是模型看到的那份。

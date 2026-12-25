@@ -16,7 +16,7 @@ function kernelPrompts(): PromptEntry[] {
 
 const placeholder = /\{\{(\w+)\}\}/g;
 
-export function placeholdersOf(text: string): string[] {
+function placeholdersOf(text: string): string[] {
   return [...new Set([...text.matchAll(placeholder)].map(match => match[1]))].sort();
 }
 
@@ -67,15 +67,19 @@ export function createPromptResolver(
   readOverride?: (key: string) => string | undefined,
 ): PromptResolver & {
   placeholders(key: string): string[] | undefined;
-  entries(): { entry: PromptEntry; overridden: boolean; value: string }[];
+  entries(): { entry: Required<PromptEntry>; overridden: boolean; value: string }[];
 } {
-  const registry = new Map<string, PromptEntry>();
+  const registry = new Map<string, Required<PromptEntry>>();
   for (const entry of [...kernelPrompts(), ...entries]) {
     if (registry.has(entry.key)) throw new Error(`Duplicate prompt registration: ${entry.key}`);
-    const declared = [...new Set(entry.placeholders)].sort();
     const used = placeholdersOf(entry.default);
+    const placeholders = entry.placeholders ?? used;
+    const declared = [...new Set(placeholders)].sort();
     if (declared.join(",") !== used.join(",")) throw new Error(`Prompt ${entry.key} placeholders differ from the default template. Declared [${declared.join(", ")}], found [${used.join(", ")}]`);
-    registry.set(entry.key, entry);
+    registry.set(entry.key, {
+      ...entry, title: entry.title ?? entry.key, purpose: entry.purpose ?? "Mechanism prompt",
+      level: entry.level ?? "green", placeholders: [...placeholders],
+    });
   }
   // 覆盖里多出登记之外的占位符，启动时不暴露，要等每次取文案才抛错，回合会一直失败；少用占位符不出错，放行。
   for (const [key, text] of Object.entries(overrides)) {

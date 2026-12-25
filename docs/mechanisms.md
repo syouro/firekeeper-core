@@ -94,8 +94,10 @@ Each migration runs in a transaction. Schema changes outside the declared
 tables fail the migration. Table ownership is case-insensitive in SQLite.
 Mechanisms are trusted application code with access to `ctx.storage.sql`.
 
-Register each `PromptEntry` with its default template and the exact set of
-placeholder names. A template containing `{{name}}` declares `["name"]`.
+A `PromptEntry` requires only `key` and `default`. The kernel infers placeholder
+names from the template. An explicit list must match the template exactly.
+In `describe()`, missing titles use the key, the default purpose is
+“Mechanism prompt” and the default level is `green`.
 Static `promptOverrides` can omit variables but cannot introduce undeclared
 ones or unknown keys. The built-in summary prompt is `compress.instruction`.
 At lookup, a defined `readPromptOverride(key)` value takes precedence over
