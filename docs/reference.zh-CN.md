@@ -4,11 +4,31 @@
 
 从本地会话和业务机制示例开始，或直接查阅[图片与预览](#图片与预览)、[可靠性与用量统计](#可靠性与用量统计)和[历史、压缩与缓存](#历史压缩与缓存)。
 
+| 核负责 | 你负责 |
+| --- | --- |
+| 按会话排队，执行工具循环 | 决定哪些事件触发回合、任务如何编排 |
+| 检查工具授权，调用拦截钩子 | 制定权限规则、实现审批界面、处理工具的实际副作用 |
+| 拼装提示词，选取发给模型的历史 | 决定带上哪些业务数据、何时刷新 |
+| 写入时间线，执行迁移 | 选择存储实现，设计业务表和数据保留策略 |
+| 调用模型端口，报告每次尝试 | 选择服务商、适配网关、配置重试和计算费用 |
+| 记录投递结果，调用回调 | 部署服务、鉴权、界面、MCP 传输和通知渠道 |
+
+```text
+宿主 -- dispatch(event) --> Firekeeper -- stream / outcome --> 宿主
+                                |
+                  +-------------+-------------+
+                  |                           |
+               业务机制                    注入的端口
+             工具、钩子、槽              模型、存储、时钟
+```
+
 ## 安装
 
 使用 **Node.js 22+**。所有 JavaScript 入口共用一份 ES 模块构建。
 在已启用同步加载 ESM 的 Node.js 版本（如 22.22.0）上，CommonJS 可直接
 使用 `require()`。其他情况下可使用动态 `import()`。
+TypeScript 的 CommonJS 项目使用静态导入时，`module: "nodenext"` 可以通过编译，
+`module: "node16"` 会报 TS1479。
 
 ```sh
 npm install firekeeper-core
@@ -25,6 +45,9 @@ npm install "better-sqlite3@>=12.10.0 <14"
 支持[安装脚本审批](https://docs.npmjs.com/cli/commands/npm-install-scripts/)，用
 `npm install-scripts ls` 核对，只在项目中批准可信驱动，再运行 `npm rebuild better-sqlite3`。
 **每个 SQLite 库只运行一个活跃的 agent 实例**。即使在同一进程，实例之间也没有会话队列或定时器互斥。
+
+同一进程中，第二个使用同一 SQLite 文件的活跃实例会触发 `SQLITE_MULTIPLE_AGENTS`。
+先 `await agent.close()` 再重开即可释放登记。两个实例即使共用同一个 `:memory:` 存储对象也不会触发此警告。
 
 使用 TypeScript 时，请安装 `@types/node`，在 `compilerOptions` 里加入
 `"types": ["node"]`，把 `module` 和 `moduleResolution` 都设为 `NodeNext`。
@@ -179,6 +202,27 @@ API 密钥的脱敏不受长度限制。
 
 SQLite 运维、装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](mechanisms.md)。
 
+### 装配与诊断
+
+清单、回合类型、布局、`defineMechanism` 配置、`mount()` 返回值、工具授权、`compress`、
+工具、动作和槽都拒绝未知字段。`mount()` 必须同步返回声明对象，类实例上的额外可枚举自有字段也会报错。
+`plugs` 可以有额外字段。用 `plugs.onWarning` 收集警告，按 `AgentWarningCode` 分支处理。
+默认使用 `process.emitWarning`，回调抛错或返回被拒绝的 Promise 不会中断回合。
+
+模拟时间由宿主持久化。保存 `clock.now()`，重启时先读取该值并构造 `new FrozenClock(savedMs)`，
+再调用 `createAgent`，因为调度器在启动时就会检查过期定时器。`advance(ms)` 同步触发到期回调，
+需要另行等待回调启动的异步任务。
+
+`manifest.system` 是内核管理的静态槽，默认排在每种回合的系统提示词最前面。
+可在 `layout.system` 中显式放置 `"system"`，也可放在组内。内容为空或未设置时，
+显式位置渲染为空，否则不自动插入。用 `agent.describe()` 和 `agent.context.ledger(conversation)` 查看布局和组装结果。
+
+`PromptEntry` 只需提供 `key` 和 `default`，占位符从模板推导。`PromptInfo` 保持完整，
+标题默认取键名，用途默认为 `Mechanism prompt`，级别默认为 `green`。
+内联工具描述登记为 `<机制>.tool.<工具名>`，动作描述追加 `.action.<动作名>`。
+普通工具可用 `descriptionVariables` 提供变量，传入 `{ var: "{{var}}" }` 可保留字面量。
+含动作的工具描述只允许 `{{actions}}`，动作描述不允许变量。
+
 ### 组合机制
 
 在 `needs` 里声明依赖，在 `mount(ctx)` 中用 `ctx.use(dep)` 读取导出，见[完整示例](mechanisms.md#sharing-a-dependency)。
@@ -186,6 +230,11 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 未放进布局的槽不会进入该回合的上下文或账本。机制槽在所有布局中都缺席时会触发 `UNUSED_SLOT` 警告。硬约束用 gate 或确认执行。
 装配要等待 `provide`，应透传 `input.signal`，设置短超时或使用缓存。账本 `chars` 只反映文本长度，
 精确用量以模型返回为准。开关槽可能降低前缀缓存命中率。
+
+停用槽只影响上下文组装。读取相同数据的工具仍可调用。普通回合可用 `tool.available` 同步限制。
+带此判断的工具会被外部调用和辅助请求排除。需要支持这些入口时，在门控或处理函数中检查共享机制状态。
+`baselineDelta` 返回空值不会清除旧基线。需要立即清空时可改用仅放在系统区的 `perTurn`，
+或在回合之间调用 `agent.context.invalidateSlots([id])` 让下次组装重建基线。已有历史不会被改写。
 
 ### 图片与预览
 
@@ -226,6 +275,10 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 详见[图片策略与示例](mechanisms.md#images-and-previews)。
 
 ### 工具调用
+
+`maxToolRounds` 默认值为 10，可按回合类型覆盖。达到上限而强制收尾时，`TurnOutcome`
+的 `spoke` 分支或 `AuxiliaryResult` 会带上 `roundLimitReached: true`。
+参数类型是 `unknown`，内核不会按 JSON Schema 自动校验。可在处理函数内检查类型和取值范围。
 
 同批调用串行执行。`parameters` 向模型描述参数，运行时请在最内层 `aroundTool` gate
 [校验最终参数](mechanisms.md#validate-arguments-and-handle-failures)。
@@ -304,6 +357,19 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 
 ## 历史、压缩与缓存
 
+`agent.editHistory` 使用同步事务。刚执行完 `await turn.outcome` 时，队列可能尚未释放。
+如果收到 `{ ok: false, reason: "busy" }`，可用 `await new Promise(resolve => setImmediate(resolve))`
+让出当前轮次，待会话空闲后重试。`deleteMessages([id])` 删除用户输入时也会删除关联的
+`appendToUser`，包括按最近输入关联的手写上下文，避免误挂到前一条输入上。
+同一事务内可分次删除工具调用和结果。提交前若发现新拆散的工具轮，会报告行号并回滚。
+
+内核在装配成功后保存消息类型的读取规则和 `seen` 标记。卸载机制后，已排除的行仍不可见。
+没有保存记录的类型按 `unregisteredMessageKind` 处理，默认 `"keep"` 并警告，也可选 `"exclude"`
+或 `"error"`。可用 `agent.describe().unregisteredMessageKinds` 查看。损坏的记录按排除且未读处理并警告。
+无有效锚点的附加行在投影、压缩和分叉时跳过，每个实例每行只警告一次。
+卸载渲染机制后，已关联的 `appendToUser` 不进入历史投影，但后续摘要仍可能提到这些内容。
+无论机制是否加载，压缩均读取原始 `content`，不调用 `render()`。
+
 `await agent.conversations.fork("demo")` 从已有会话分出新会话，
 复制当前摘要、可见消息和已缓存的槽基线。此后两条时间线各自演进。
 
@@ -327,6 +393,10 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 它无法限制正在运行的工具循环。请控制单次工具返回的大小，为下一次请求留出空间。
 
 自动压缩的切点会停在 `seen: false` 行之前，并保持输入与附加上下文完整。
+
+压缩后，每个会话用首个上报的输入用量作基线，之后按回合比较首次上报值，即使只有最终回答上报用量也有效。
+自动压缩会等到输入增长量达到阈值的 25%，或从不高于阈值的基线升到阈值以上。
+基线超过阈值时触发 `COMPRESSION_THRESHOLD_BELOW_BASELINE`。基线仅保存在内存中，仍可手动压缩。
 
 默认摘要器会去掉首尾空白、拒绝空文本。最低长度取 `maxSummaryChars` 的 5%
 和上次摘要长度的三分之一中较大者，两者都向上取整。默认上限为 4,000，

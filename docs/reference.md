@@ -4,11 +4,31 @@
 
 Start with the local examples or jump to [image budgets](#images-and-previews), [accounting](#reliability--accounting), [gateway flags](#endpoint-compatibility) or [compression](#history-compression--cache).
 
+| The kernel handles | You decide or supply |
+| --- | --- |
+| Queuing turns per conversation and running the tool loop | Which events start a turn and how to orchestrate tasks |
+| Checking tool grants and calling gates | Permissions, approval UI and the actual side effects |
+| Assembling the prompt and projecting history | Which business data to include and when to refresh it |
+| Writing the timeline and running migrations | The store, domain tables and retention policy |
+| Calling model ports and reporting attempts | Provider, gateway compatibility, retry policy and pricing |
+| Recording deliveries and invoking callbacks | Hosting, authentication, UI, MCP transport and notification channels |
+
+```text
+Host  -- dispatch(event) -->  Firekeeper  -- stream / outcome -->  Host
+                                  |
+                    +-------------+-------------+
+                    |                           |
+            Business mechanisms          Injected ports
+            tools, gates, slots          model, store, clock
+```
+
 ## Install
 
 Use **Node.js 22+**. All JavaScript entry points use one ES module build.
 CommonJS callers can use `require()` on Node versions with synchronous ESM
 loading enabled, including Node 22.22.0. Otherwise use dynamic `import()`.
+For TypeScript CommonJS consumers using static imports, `module: "nodenext"`
+supports this ESM package. With `module: "node16"`, TypeScript reports TS1479.
 
 ```sh
 npm install firekeeper-core
@@ -187,6 +207,10 @@ passive WAL checkpoint. Await `store.backup(destinationPath)` before closing.
 See the [mechanism guide](mechanisms.md)
 for SQLite maintenance, registration, context, approvals, timers and delivery rules.
 
+For the 0.3.0 declaration checks and warning channel see
+[Assembly](mechanisms.md#declaration-checks-and-warnings). For simulated
+time, [restore the clock before assembly](mechanisms.md#timers).
+
 ### Composing mechanisms
 
 Register dependencies in `needs` and read their exports inside `mount(ctx)`
@@ -243,6 +267,10 @@ Non-inline turns require `toolImageBatch: "images-only"`. Only an injected
 examples](mechanisms.md#images-and-previews).
 
 ### Tool calls
+
+`maxToolRounds` defaults to 10. A forced final answer at the limit sets
+`roundLimitReached: true` on a `spoke` outcome or `AuxiliaryResult`.
+Tool arguments arrive as `unknown`. Check them in a handler or gate.
 
 Same-batch calls run in order. The kernel exposes `parameters` to the model.
 [Validate effective arguments](mechanisms.md#validate-arguments-and-handle-failures)
@@ -339,6 +367,12 @@ These options default to `false`.
   retry, including retryable transport errors. The adapter adds no retries.
 
 ## History, compression & cache
+
+[History edits](mechanisms.md#editing-idle-conversations) require an idle
+conversation. Deleting an input also removes its attached context. Unloading
+a mechanism can hide `appendToUser` context from model history while keeping
+it eligible for summaries. Compression reads raw `content` without calling
+`render()`. See [message readings](mechanisms.md#timeline-and-delivery).
 
 `await agent.conversations.fork("demo")` branches from the existing summary,
 visible messages and cached slot baselines. Each timeline then evolves independently.

@@ -4,34 +4,77 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased / 0.3.0
 
-- **Breaking change — English is now the default.** Set `manifest.locale` to
-  `"zh-CN"` to retain Chinese prompts, tool receipts, summary instructions
-  and inspection labels.
-- Added `plugs.onWarning` for coded diagnostics and exported the `AgentWarningCode`
-  union. The default uses `process.emitWarning`.
-- Kept retry context written by `afterTurn` linked to the accepted input across forks.
-- History, compression and forks skip orphan `appendToUser` context.
-  Rows without a preceding user now report through `onWarning` (previously
-  `onHookError`). Each agent warns once per orphan row.
-- **Breaking change** — `deleteMessages` also deletes linked `appendToUser` context.
-  At transaction end, `editHistory` throws and rolls back newly split tool rounds,
-  reporting the affected row IDs. Existing broken rounds allow unrelated edits.
-- Prefix forks retain explicitly selected excluded and unseen rows after a mechanism unloads.
-- Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
-- Corrupt saved readings emit `CORRUPT_MESSAGE_KIND_READING` and keep rows hidden and unseen.
-- Automatic compression compares the first reported input count per turn, even when only final answers report usage.
-- Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.
-- Warned when multiple active agents share one SQLite file in the same process.
-- **Breaking change** — Unknown fields in the manifest, turn kinds, layouts, `defineMechanism` and `mount()` results now throw. Extra host plugs remain valid.
-- Added `UNUSED_SLOT` warnings for mechanism slots absent from every resolved layout.
-- Tools and actions accept inline `description` templates as an alternative to `descriptionKey`.
-- `PromptEntry` now needs only `key` and `default`. The kernel infers placeholders and fills in inspection metadata.
-- Added `manifest.system` as a static kernel slot, first by default and positionable in system layouts.
-- Supported optional `better-sqlite3` versions `>=12.10.0 <14` and enabled `require()` on Node runtimes with synchronous ESM support.
-- **Breaking change** — Unknown fields in tool grants, compression settings, tools, actions and slots now throw. `mount()` must return registrations synchronously.
-- Empty `system` placements work with unset instructions. Inline template errors explain how to supply or escape variables.
-- Shipped `examples/chat-tool.mjs`, an offline CLI demo with a real conversion tool and SQLite history across restarts.
-- Rewrote both READMEs and moved the detailed tutorials and runtime reference into the packaged English and Chinese guides.
+### Breaking changes
+
+- **English is now the default.** Upgrading a Chinese application? Set
+  `locale: "zh-CN"` in the manifest to retain Chinese prompts, tool
+  receipts, compression instructions and inspection labels. Existing
+  history and mechanism text keep their language.
+- Unknown fields throw on the manifest, turn kinds, layouts, `defineMechanism`
+  config and `mount()` results. Checks also cover tool grants, `compress`,
+  tool definitions, actions and slots. Extra host plugs remain valid.
+- `mount()` must return registrations synchronously. Promises, thenables
+  and class instances with extra enumerable own public fields are rejected.
+  Return a plain object with custom APIs under `exports`.
+- `ToolDefinition` and `ToolAction` are now exclusive union types. Supply
+  exactly one of `description` and `descriptionKey`. Code using
+  `interface X extends ToolDefinition`, `class X implements ToolAction`
+  or declaration merging must migrate. Use an intersection type for
+  extensions or `satisfies` on an object literal.
+- `deleteMessages` cascades to linked `appendToUser` rows, including
+  hand-written context attached to the nearest input. Delete all calls and
+  results in a tool round within one `editHistory` transaction. Newly split
+  rounds throw with row IDs and roll back at transaction end.
+- Orphan context without a preceding user now reports through `onWarning`
+  instead of `onHookError`.
+
+### Added
+
+- `manifest.system` provides a static system slot, first by default.
+  Position `"system"` explicitly in a layout or group to change the order.
+  Blank or missing instructions are safe in an explicit placement.
+- Inline tool and action descriptions register as overridable prompts.
+  Ordinary tools can supply `descriptionVariables`, including literal
+  escapes such as `{ name: "{{name}}" }`. `PromptEntry` requires only
+  `key` and `default`. Inspection still returns complete `PromptInfo`.
+- `plugs.onWarning` receives `AgentWarning` with a typed `AgentWarningCode`.
+  Reporter failures are isolated. Without a reporter the kernel uses
+  `process.emitWarning`. Codes include `UNUSED_SLOT` for unplaced mechanism
+  slots and `SQLITE_MULTIPLE_AGENTS` for another agent on the same SQLite
+  file in this process. In-memory stores are exempt.
+- `roundLimitReached?: true` marks a forced final answer on a `spoke`
+  outcome or `AuxiliaryResult`. The default `maxToolRounds` is 10.
+- The packaged [offline CLI example](examples/chat-tool.mjs) demonstrates
+  a real tool and SQLite persistence. Both READMEs now link to detailed
+  [English](docs/reference.md) and [Chinese](docs/reference.zh-CN.md) guides.
+
+### Changed
+
+- Saved message readings survive mechanism removal, including `seen: false`
+  compression barriers. Inspect `describe().unregisteredMessageKinds`.
+  For kinds without saved readings, `unregisteredMessageKind` defaults to
+  `"keep"` and also accepts `"exclude"` or `"error"`. Missing kinds emit
+  `UNREGISTERED_MESSAGE_KIND`. Corrupt records emit `CORRUPT_MESSAGE_KIND_READING`
+  and keep affected rows hidden and unseen. Custom stores can implement
+  `listMessageKinds()` to avoid scanning conversations.
+- SQLite accepts the optional `better-sqlite3` peer `>=12.10.0 <14`.
+  CommonJS can `require()` the ESM entry points on Node versions with
+  synchronous ESM loading. TypeScript CommonJS consumers should use
+  `module: "nodenext"`. Static imports under `"node16"` hit TS1479.
+
+### Fixed
+
+- History, compression and forks resolve anchors before grouping context.
+  Retry context from `afterTurn` stays linked across forks. Orphans are
+  skipped with `ORPHAN_APPEND_TO_USER` once per row per agent.
+- Prefix forks retain explicitly selected excluded and unseen rows after
+  unloading their mechanism. Raw deletion still works under `"error"`,
+  and existing split tool rounds allow unrelated edits.
+- Automatic compression compares each turn's first reported input usage,
+  including providers reporting only on final answers. A high baseline emits
+  `COMPRESSION_THRESHOLD_BELOW_BASELINE`. Further automatic compression waits
+  for growth of 25% of the threshold or a crossing from at or below it to
+  above it. Manual compression remains available.
 
 ## [0.2.1] - 2026-12-23
 

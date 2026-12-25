@@ -38,6 +38,21 @@ with the owning mechanism's ID and a dot. Tool names are global and use
 ASCII letters, digits, underscores or hyphens. The OpenAI-compatible
 adapter also limits tool names to 64 characters.
 
+### Declaration checks and warnings
+
+Unknown fields fail assembly on the manifest, turn kinds, layouts, mechanism
+definitions, `mount()` results, tool grants, `compress`, tool definitions,
+actions and slots. For example, use `limit` on a grant and `keepRecentTurns`
+in `compress`. The checks cover enumerable own string keys, including extra
+public fields on class instances. Return a plain registration object and put
+the mechanism's public API in `exports`. Promises and thenables are rejected.
+Host plugs may carry extra fields. Tool parameter schemas are open.
+
+Use `plugs.onWarning(warning)` to collect diagnostics. Branch on
+`warning.code` (typed as `AgentWarningCode`), since the message may change.
+Without a callback the kernel uses `process.emitWarning`. Exceptions and
+rejected promises from the reporter are isolated.
+
 ### Reading exports
 
 Pass the original mechanism object to `agent.use(mechanism)`. It returns
@@ -132,6 +147,12 @@ Two agents can read the same due timer before either finishes it, or start
 turns from the same history. SQLite transactions and WAL coordinate database
 access. They provide no turn lock or timer ownership across agents.
 
+A second active agent using the same SQLite file in this process emits
+`SQLITE_MULTIPLE_AGENTS`. This is advisory. Other processes cannot see the
+registry. In-memory databases are exempt, even when two agents share the
+same `:memory:` store object. Await `agent.close()` to release the registration
+before starting a replacement, then close the old store if it is no longer used.
+
 If the native binding is missing after installation, check Node compatibility,
 `npm config get ignore-scripts` and the install log. On npm versions with
 [install-script approvals](https://docs.npmjs.com/cli/commands/npm-install-scripts/),
@@ -161,6 +182,12 @@ Other `AgentStore` implementations need no changes.
   throws and `backup` rejects.
 
 ## Turn capabilities
+
+`manifest.maxToolRounds` defaults to **10**. Override it per turn kind.
+A round may contain multiple calls. When the limit forces a final model
+request without tools, look for `roundLimitReached?: true` on the `spoke`
+variant of `TurnOutcome` or on `AuxiliaryResult`. The marker is absent on
+a normal finish or when denial alone withdrew the tools.
 
 Set these optional booleans independently on each `manifest.turnKinds` entry.
 The kernel validates them at startup. Check the resolved values in
@@ -285,6 +312,11 @@ or `descriptionKey` (a registered prompt). Inline templates register as
 `<mechanism>.tool.<name>` and `<mechanism>.tool.<name>.action.<action>`.
 Use these keys for prompt overrides and inspection in `agent.describe()`.
 
+For an ordinary tool, pair `description: "Search {{source}}"` with
+`descriptionVariables: { source: "the catalog" }`. To keep the placeholder
+literal use `descriptionVariables: { source: "{{source}}" }`. Substitution
+runs once. Actions cannot use variables.
+
 A tool's `turnKinds` lists where it is available by default. An empty list
 makes it available only by explicit grant. A turn kind's `tools` can add a
 registered tool, restrict its `actions` or set a positive per-turn `limit`.
@@ -306,6 +338,11 @@ counts a call toward `limit` before running gates. A block, an invalid action
 introduced by a gate, failed confirmation (including denial or timeout),
 an exception or `isError` all consume a call. Calls skipped after denial
 never enter the counter.
+
+Treat `args` as `unknown`. In a handler, check the shape and each field
+before performing side effects. For example, reject a missing or non-finite
+temperature with `{ isError: true, content: "Supply a finite number." }`.
+Alternatively, centralize these checks in a gate.
 
 `parameters` describes the schema to the model. The kernel checks the call
 envelope and action access but does not validate arbitrary arguments against
@@ -616,12 +653,21 @@ A successful `inline` turn consumes the posted version it used. A newer
 post survives. `caller`, `record` and `deliver` do not consume it.
 
 When a baseline changes, the prefix contains the entire new value.
-An empty value does not remove an old baseline. Snapshots and baselines
+An empty value does not remove an old `baselineDelta` baseline. If clearing
+must take effect on the next turn, use `perTurn` in `system` alone, or call
+`agent.context.invalidateSlots([id])` between turns to rebuild the baseline.
+Invalidation leaves earlier stored messages intact. Snapshots and baselines
 refresh on the next assembly after compression or a calendar day change
 in the agent's timezone. Use `agent.context.invalidateSlots(ids)` between
 turns to refresh specific slots across conversations. A fork copies cached
 baselines and snapshots but leaves pending posts and the assembly ledger
 with the parent.
+
+Disabling a slot hides its contribution to assembly. Tools that read the same
+data remain callable. For ordinary turns, check the same policy in
+`tool.available(event)`. Tools with this predicate are omitted from external
+and auxiliary calls. To support those paths, enforce shared mechanism state
+in a gate or handler, or disable the owning mechanism.
 
 Groups use `{ group, slots, open?, close?, separator?, leadKey? }` and cannot
 nest. `CACHE_BREAK` goes between top-level system entries. It produces
@@ -633,7 +679,9 @@ for the most recent in-memory assembly, including skipped slots.
 
 Set `manifest.system` to share static instructions across turn kinds. The
 kernel places its `"system"` snapshot slot first unless a layout positions it
-explicitly, including inside a group. Blank and omitted values add no slot.
+explicitly, including inside a group. Blank and omitted values add no
+implicit slot. An explicit `"system"` placement remains valid and renders
+empty, so an unset environment variable is safe.
 The effective order appears in `describe()` and the context ledger.
 
 Have each mechanism register a `snapshot` slot such as `search.guidance`
@@ -654,6 +702,14 @@ Inspect `chars` in the ledger to find large slots. It measures UTF-16 code
 units. Use reported model usage for token accounting.
 
 ## Timers
+
+For simulated time, load the last saved simulation timestamp **before**
+`createAgent` and pass `new FrozenClock(savedMs ?? initialMs)` as the clock.
+The scheduler checks stored deadlines during startup. Restoring time later
+can trigger the wrong overdue policy. Persist `clock.now()` in host storage
+as the simulation advances and restore it with the corresponding database.
+`clock.advance(ms)` runs due callbacks synchronously. Allow any asynchronous
+work those callbacks start to finish before taking a checkpoint.
 
 Register `timerHandlers` during mount. After assembly call `ctx.timers.set`
 with a mechanism-local `key`, a registered `handler` ID, a `schedule` and
@@ -704,7 +760,11 @@ An explicit `editHistory` prefix fork copies explicitly selected excluded rows,
 including unseen rows with their compression barrier. A normal conversation fork copies the visible window.
 Wrapped rows use the saved template. An unloaded `appendToUser` renderer
 cannot run, so projection omits its group. Valid rows retain their links
-for deletion, forks and compression material.
+for deletion, forks and compression material. Compression reads the raw
+`content` of linked rows without calling `render()`, whether the mechanism
+is loaded or unloaded. A later summary can therefore mention material
+missing from projected history. Unloading a renderer is unsafe as a way
+to redact data.
 
 For kinds without a saved reading, set `manifest.unregisteredMessageKind`
 to `"keep"` (the default, using the stored role), `"exclude"` or `"error"`.
@@ -757,6 +817,26 @@ earlier calls in that batch and their receipts, is omitted from history.
 Already completed side effects remain. Earlier rounds and the input remain
 for inline turns. An optional `end.record` can store a separate mechanism-owned
 row except on caller turns. Gates must preserve the same `end` reference.
+
+### Editing idle conversations
+
+`await agent.editHistory(conversation, change)` runs a synchronous callback
+in a transaction. Immediately after `await turn.outcome`, queue cleanup can
+still be pending in the same tick. If the result is `{ ok: false, reason: "busy" }`,
+the callback did not run. Yield with `await new Promise(resolve => setImmediate(resolve))`
+and retry on the next tick. Another queued operation can keep the conversation
+busy. Schedule edits outside hooks that hold the queue.
+
+`deleteMessages([id])` also removes linked `appendToUser` rows when deleting
+their user input. This includes hand-written context attached by proximity,
+so it cannot silently move to the preceding input. You can delete a raw row
+even under `unregisteredMessageKind: "error"`. Calling `deleteMessages()`
+without IDs removes all messages in the conversation.
+
+Delete the assistant's tool calls and every matching result in the same
+transaction, in one call or several. The kernel checks at transaction end
+and rolls back newly split rounds, reporting the offending row IDs. An
+existing split in legacy history permits unrelated deletions.
 
 ### Forks and mechanism state
 
