@@ -1,3 +1,4 @@
+import { defineMechanism } from "../src/index.js";
 import { expect, it } from "vitest";
 import { historyFixture } from "./history-fixture.js";
 
@@ -65,4 +66,49 @@ it("allows manual compression and honors a changed threshold during a pause", as
   agent.compress.configure({ thresholdTokens: 110 });
   await send("7");
   expect(count()).toBe(3);
+});
+
+it.each([
+  { offload: {}, thresholdTokens: 1000 },
+  { offload: undefined, thresholdTokens: 1000 },
+  { offload: {}, thresholdTokens: 1700 },
+])("compares opening requests across tool turns with $offload and threshold $thresholdTokens", async ({ offload, thresholdTokens }) => {
+  const receipt = "x".repeat(2400);
+  const feature = defineMechanism({ id: "probe", mount: () => ({
+    prompts: [{ key: "probe.read", title: "Read", purpose: "Test", level: "green", default: "Read", placeholders: [] }],
+    tools: [{ name: "read", descriptionKey: "probe.read", turnKinds: ["chat"], parameters: { type: "object" },
+      execute: async () => ({ content: receipt }) }],
+  }) });
+  let summaries = 0;
+  let opening = 1496;
+  const priorReceipts: unknown[] = [];
+  const { send, warnings } = historyFixture({
+    offload, mechanisms: [feature], compress: { thresholdTokens, keepRecentTurns: 6, maxSummaryChars: 100 },
+  }, {
+    model: { async *stream({ messages }) {
+      const first = messages.at(-1)?.role === "user";
+      if (first) {
+        priorReceipts.push(...messages.filter(m => m.role === "tool").map(m => m.content));
+        yield { type: "tool_call", call: { name: "read", args: {}, id: "call" } };
+      } else {
+        expect(messages.at(-1)?.content).toBe(receipt);
+        yield { type: "content", delta: "answer" };
+      }
+      yield { type: "metadata", model: "chat", usage: { inputTokens: first ? opening : 2129, outputTokens: 3 } };
+    } },
+    selectCompressionModel: () => ({ async *stream() {
+      summaries++;
+      yield { type: "content", delta: "summary" };
+    } }),
+  });
+  for (let i = 1; i <= 12; i++) expect(await send(String(i))).toMatchObject({ kind: "spoke" });
+  expect(priorReceipts.length).toBeGreaterThan(0);
+  expect(priorReceipts.includes(receipt)).toBe(!offload);
+  expect(summaries).toBe(1);
+  expect(warnings).toHaveLength(thresholdTokens < opening ? 1 : 0);
+  opening = thresholdTokens === 1700 ? 1701 : 1746;
+  await send("13");
+  expect(summaries).toBe(1);
+  await send("14");
+  expect(summaries).toBe(2);
 });

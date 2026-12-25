@@ -579,7 +579,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           modelSignatures = signatures;
           if (metadata.usage) {
             addUsage(metadata.usage);
-            compressor?.observeInput(event.conversation, metadata.usage.inputTokens);
+            if (round === 0) compressor?.observeInput(event.conversation, metadata.usage.inputTokens);
             usages.set(event.conversation, { ...metadata.usage, updatedAt: plugs.clock.now() });
           }
           stream.push(metadata);

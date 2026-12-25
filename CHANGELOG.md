@@ -8,7 +8,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Skipped orphan `appendToUser` context in history, compression and forks.
 - History deletion now removes linked context and rolls back split tool rounds at transaction end.
 - Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
-- Paused repeated automatic compression when the post-compression baseline exceeds the threshold.
+- Automatic compression compares opening requests across turns so large tool receipts cannot trigger repeated summaries.
 - Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.
 - Warned when multiple active agents share one SQLite file in the same process.
 

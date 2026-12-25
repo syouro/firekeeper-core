@@ -146,7 +146,7 @@ export class Compressor {
   // 只在内存；成功或重启清零，手动压缩不受限。
   private readonly backoff = new Map<string, { failures: number; skip: number }>();
 
-  private readonly baselines = new Map<string, { threshold: number; input?: number }>();
+  private readonly baselines = new Map<string, { threshold: number; input?: number; latest?: number }>();
 
   constructor(private readonly deps: CompressorDeps) {}
 
@@ -158,12 +158,11 @@ export class Compressor {
   // Only main-model usage counts. Capture the first request before tool receipts inflate the turn.
   observeInput(conversation: string, input: number): void {
     const baseline = this.baselines.get(conversation);
-    if (!baseline || baseline.input !== undefined) return;
-    if (input <= baseline.threshold) {
-      this.baselines.delete(conversation);
-      return;
-    }
+    if (!baseline) return;
+    baseline.latest = input;
+    if (baseline.input !== undefined) return;
     baseline.input = input;
+    if (input <= baseline.threshold) return;
     this.deps.warn({ code: "COMPRESSION_THRESHOLD_BELOW_BASELINE", conversation,
       message: `thresholdTokens (${baseline.threshold}) is below the post-compression baseline (${input}). `
         + `Automatic compression will wait for ${Math.ceil(baseline.threshold * BASELINE_GROWTH)} more input tokens.` });
@@ -174,9 +173,12 @@ export class Compressor {
     const settings = this.deps.settings.current();
     const baseline = this.baselines.get(run.conversation);
     if (baseline && baseline.threshold !== settings.thresholdTokens) this.baselines.delete(run.conversation);
-    else if (!manual && baseline?.input !== undefined
-      && (run.lastInput ?? 0) < baseline.input + baseline.threshold * BASELINE_GROWTH) {
-      return { ok: false, reason: "nothing-to-compress" };
+    else if (!manual && baseline) {
+      const { input, latest, threshold } = baseline;
+      // The last request may include large tool receipts that disappear on the next turn.
+      if (input === undefined || latest === undefined) return { ok: false, reason: "nothing-to-compress" };
+      const crossed = input <= threshold && latest > threshold;
+      if (!crossed && latest < input + threshold * BASELINE_GROWTH) return { ok: false, reason: "nothing-to-compress" };
     }
     if (!manual && (!settings.automatic || (run.lastInput ?? 0) <= settings.thresholdTokens)) return { ok: false, reason: "nothing-to-compress" };
     const waiting = this.backoff.get(run.conversation);
