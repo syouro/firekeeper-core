@@ -9,6 +9,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - History deletion now removes linked context and rolls back split tool rounds at transaction end.
 - Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
 - Paused repeated automatic compression when the post-compression baseline exceeds the threshold.
+- Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.
 
 ## [0.2.1] - 2026-12-23
 

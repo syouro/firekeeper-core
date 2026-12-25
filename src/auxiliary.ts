@@ -147,6 +147,7 @@ export class AuxiliaryRunner {
     const budget = newBudget();
     for (;;) {
       signal?.throwIfAborted();
+      const roundLimitReached = this.rounds >= this.ceiling && plan.specs.length > 0 && !state.denied;
       const available = this.rounds < this.ceiling && plan.specs.length && !state.denied ? plan.specs : undefined;
       let input = messages;
       if (!available && this.rounds >= this.ceiling && messages.at(-1)?.role === "tool") {
@@ -180,7 +181,10 @@ export class AuxiliaryRunner {
         }
       }
       signal?.throwIfAborted();
-      const result = (kind: AuxiliaryResult["kind"], text = content): AuxiliaryResult => ({ kind, content: text, model, ...(reasoning ? { reasoning } : {}), ...(usage ? { usage } : {}) });
+      const result = (kind: AuxiliaryResult["kind"], text = content): AuxiliaryResult => ({
+        kind, content: text, model, ...(roundLimitReached ? { roundLimitReached: true } : {}),
+        ...(reasoning ? { reasoning } : {}), ...(usage ? { usage } : {}),
+      });
       // 收成的空文本是合法“无收成”，由插件区别于近期摘要退化。
       if (!calls.length) return result("spoke");
       messages.push({ role: "assistant", content, toolCalls: calls,

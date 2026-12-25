@@ -599,7 +599,11 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           commit(() => persist("spoke"));
           slots.commit(assembled.pending);
         }
-        const spoke: TurnOutcome = { kind: "spoke", text: content, model, ...(reasoning ? { reasoning } : {}), ...(usage ? { usage } : {}), ...imagesOf() };
+        const spoke: TurnOutcome = {
+          kind: "spoke", text: content, model,
+          ...(round === maxRounds && !pipeline.state.denied ? { roundLimitReached: true } : {}),
+          ...(reasoning ? { reasoning } : {}), ...(usage ? { usage } : {}), ...imagesOf(),
+        };
         if (!lands) return spoke;
         // 输入没进历史，槽的增量与一次性内容留给下一个 inline 回合，这里不 commit。
         const landed = commit(() => land(deliveryDeps, {

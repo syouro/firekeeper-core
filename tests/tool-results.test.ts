@@ -396,3 +396,42 @@ it("snapshots limits before a manual compression hook starts its auxiliary reque
   expect((await s.agent.compress.now("demo")).ok).toBe(true);
   expect(images(s.requests[3])).toEqual([image()]);
 });
+
+it("marks only a forced final response, including delivered outcomes", async () => {
+  const limited = setup([{ content: "ok" }], { manifest: { maxToolRounds: 1 } });
+  const { outcome } = await limited.send({ reply: { to: "deliver" } });
+  expect(outcome).toMatchObject({ kind: "spoke", roundLimitReached: true, delivered: { messageId: expect.any(Number) } });
+  const normal = setup([{ content: "ok" }], { manifest: { maxToolRounds: 2 } });
+  const early = (await normal.send()).outcome;
+  expect(early.kind).toBe("spoke");
+  expect(early).not.toHaveProperty("roundLimitReached");
+  const silent = setup([{ content: "", end: { kind: "silent" } }], { manifest: { maxToolRounds: 1 } });
+  const end = (await silent.send()).outcome;
+  expect(end.kind).toBe("silent");
+  expect(end).not.toHaveProperty("roundLimitReached");
+});
+
+it.each([1, 2])("reports auxiliary exhaustion independently with a limit of %i", async maxToolRounds => {
+  const observed = vi.fn();
+  const s = setup([{ content: "result" }], {
+    batches: [[], [], [call("inner")]],
+    manifest: {
+      turnKinds: { chat: { layout: { system: ["recap"] } } },
+      compress: { automatic: false, thresholdTokens: 100, keepRecentTurns: 1 },
+    },
+    hooks: [{
+      id: "demo.compress", at: "onCompress", kind: "gate", stage: "main",
+      async run(ctx) {
+        const result = await ctx.run({ turnKind: "chat", tools: ["show"], maxToolRounds,
+          messages: [{ role: "user", content: "summarize" }] });
+        observed(result);
+        return { content: result.content };
+      },
+    }],
+  });
+  for (const id of ["one", "two"]) expect((await s.send({ id })).outcome).not.toHaveProperty("roundLimitReached");
+  expect(await s.agent.compress.now("demo")).toMatchObject({ ok: true });
+  expect(observed).toHaveBeenCalledWith({
+    kind: "spoke", model: "", content: "ok", ...(maxToolRounds === 1 ? { roundLimitReached: true } : {}),
+  });
+});

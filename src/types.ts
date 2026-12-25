@@ -946,6 +946,8 @@ export interface AuxiliaryRequest {
 }
 /** Terminal response and usage from an auxiliary loop. */
 export interface AuxiliaryResult {
+  /** Present only for a final response forced by the tool-round ceiling. */
+  roundLimitReached?: true;
   kind: "spoke" | "silent";
   content: string;
   reasoning?: string;
@@ -1501,8 +1503,8 @@ export interface DeliveryPost {
  * unsent.
  */
 export type TurnOutcome = (
-  /** Delivery status is present for deliver and record destinations. */
-  | { kind: "spoke"; text: string; model: string; reasoning?: string; usage?: ModelUsage; delivered?: Delivered; images?: { unsent: UnsentImage[] } }
+  /** roundLimitReached marks a forced final response. Delivery status is present for deliver and record destinations. */
+  | { kind: "spoke"; text: string; model: string; roundLimitReached?: true; reasoning?: string; usage?: ModelUsage; delivered?: Delivered; images?: { unsent: UnsentImage[] } }
   | {
     kind: "silent";
     reason?: string;
