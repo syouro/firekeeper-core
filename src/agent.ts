@@ -1,3 +1,4 @@
+import { trackSqliteAgent } from "./adapters/sqlite-agents.js";
 import { MessageReadings } from "./message-readings.js";
 import { warningReporter } from "./warnings.js";
 import type { ImagePolicy, Agent, AgentManifest, AgentPlugs, ConversationRow, Message, MessageContent, ModelPort, ModelUsage, ToolCall, ToolContext, ToolResult, TurnEvent, TurnEventView, TurnHandle, TurnOutcome, UnsentImage } from "./types.js";
@@ -1089,5 +1090,6 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     void timers.close();
     throw error;
   }
+  lifecycle.onClosed = trackSqliteAgent(plugs.store, warn);
   return agent;
 }

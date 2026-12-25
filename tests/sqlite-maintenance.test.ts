@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FrozenClock } from "../src/clock.js";
+import { createAgent, defineMechanism, type AgentPlugs, type AgentManifest } from "../src/index.js";
 import { SqliteStore } from "../src/adapters/sqlite.js";
 
 let dir: string;
@@ -104,4 +106,51 @@ it("关闭打断未完成的备份，稍后等待仍能拿到拒绝，关闭后�
   expect(() => store.checkpoint()).toThrow(/SqliteStore is closed.*checkpoint/);
   await expect(store.backup(dest)).rejects.toThrow(/SqliteStore is closed.*backup/);
   expect(existsSync(dest)).toBe(false);
+});
+
+function start(store: SqliteStore, onWarning: AgentPlugs["onWarning"], manifest: AgentManifest = {}) {
+  return createAgent(manifest, {
+    store, clock: new FrozenClock(0), onWarning,
+    model: { async *stream() { throw new Error("unexpected request"); } },
+  });
+}
+
+it("warns the second active agent across connections and releases each agent exactly once", async () => {
+  const path = join(dir, "shared.db");
+  const a = open(path), b = open(path);
+  const warn = vi.fn();
+  const first = start(a, warn);
+  expect(warn).not.toHaveBeenCalled();
+  const second = start(b, warn);
+  expect(warn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "SQLITE_MULTIPLE_AGENTS" }));
+  await Promise.all([first.close(), first.close()]);
+  const third = start(b, warn);
+  expect(warn).toHaveBeenCalledTimes(2);
+  await Promise.all([second.close(), third.close()]);
+  await start(open(path), warn).close();
+  expect(warn).toHaveBeenCalledTimes(2);
+});
+
+it("does not warn after close even when a close hook fails or assembly previously failed", async () => {
+  const store = open(join(dir, "retry.db"));
+  const warn = vi.fn();
+  expect(() => start(store, warn, { maxToolRounds: 0 })).toThrow();
+  const cleanup = defineMechanism({ id: "cleanup", mount: () => ({
+    onClose() { throw new Error("hook failure"); },
+  }) });
+  await expect(start(store, warn, { mechanisms: [cleanup] }).close()).rejects.toThrow("hook failure");
+  await start(store, warn).close();
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it("skips memory stores and independent files including a backup with the same agent id", async () => {
+  const warn = vi.fn();
+  const memory = open(":memory:");
+  const file = open(join(dir, "file.db"));
+  const copy = join(dir, "copy.db");
+  const agents = [start(memory, warn), start(memory, warn), start(file, warn)];
+  await file.backup(copy);
+  agents.push(start(open(copy), warn));
+  expect(warn).not.toHaveBeenCalled();
+  await Promise.all(agents.map(agent => agent.close()));
 });

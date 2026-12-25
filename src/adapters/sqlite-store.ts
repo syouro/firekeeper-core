@@ -1,3 +1,4 @@
+import { sqliteFiles } from "./sqlite-agents.js";
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
@@ -289,6 +290,7 @@ export class SqliteStore implements AgentStore {
     }
     if (!this.db.memory) {
       this.fileConnection = { fileId: fileId(path.trim()), database: new WeakRef(this.db) };
+      sqliteFiles.set(this, this.fileConnection.fileId);
       fileConnections.add(this.fileConnection);
       collectedConnection.register(this.db, this.fileConnection, this.fileConnection);
     }

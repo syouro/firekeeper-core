@@ -10,6 +10,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
 - Paused repeated automatic compression when the post-compression baseline exceeds the threshold.
 - Added `roundLimitReached` to spoken and auxiliary results forced by the tool-round limit.
+- Warned when multiple active agents share one SQLite file in the same process.
 
 ## [0.2.1] - 2026-12-23
 
