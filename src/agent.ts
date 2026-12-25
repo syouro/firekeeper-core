@@ -167,8 +167,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   timers.register(assembly.timerHandlers);
   const prompts = createPromptResolver(assembly.prompts, plugs.promptOverrides, plugs.readPromptOverride);
   access.bind(prompts);
-  for (const { tool, owner } of assembly.tools) {
-    if (!prompts.has(tool.descriptionKey)) throw new Error(`Tool ${tool.name} (mechanism ${owner}) has an unregistered description: ${tool.descriptionKey}`);
+  for (const { tool, owner, descriptionKey } of assembly.tools) {
+    if (!prompts.has(descriptionKey)) throw new Error(`Tool ${tool.name} (mechanism ${owner}) has an unregistered description: ${descriptionKey}`);
   }
   // 摘要只有表里一份；它是快照，压缩成功后才重取。
   slots.registerKernel({

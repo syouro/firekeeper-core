@@ -277,6 +277,11 @@ Compression uses its own selector. See [Model fallback](#model-fallback).
 
 ## Tools and approvals
 
+Give each tool and action exactly one of `description` (an inline template)
+or `descriptionKey` (a registered prompt). Inline templates register as
+`<mechanism>.tool.<name>` and `<mechanism>.tool.<name>.action.<action>`.
+Use these keys for prompt overrides and inspection in `agent.describe()`.
+
 A tool's `turnKinds` lists where it is available by default. An empty list
 makes it available only by explicit grant. A turn kind's `tools` can add a
 registered tool, restrict its `actions` or set a positive per-turn `limit`.

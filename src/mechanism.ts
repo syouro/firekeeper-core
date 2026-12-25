@@ -1,3 +1,4 @@
+import { placeholdersOf } from "./prompts/resolver.js";
 import { checkDefinitionFields, checkMountedFields } from "./assembly-fields.js";
 import type { HookDeclaration, Mechanism, MechanismStorage, MechanismSwitch, MechanismStorageHandle, MessageKindDeclaration, MountContext, Mounted, PromptEntry, SlotDeclaration, TimerHandlerDeclaration, TimelineHandle, ToolDefinition } from "./types.js";
 import { validToolName } from "./tool-name.js";
@@ -27,13 +28,34 @@ export function defineMechanism<E = undefined>(definition: {
   };
 }
 
+export interface RegisteredTool {
+  tool: ToolDefinition;
+  owner: string;
+  descriptionKey: string;
+  actionKeys: Record<string, string>;
+}
+
+function descriptionKey(
+  source: { description?: string; descriptionKey?: string }, key: string, prompts: PromptEntry[],
+): string {
+  const { description, descriptionKey } = source;
+  if ((description === undefined) === (descriptionKey === undefined)) {
+    throw new Error(`${key} requires exactly one of description or descriptionKey`);
+  }
+  const value = description !== undefined ? description : descriptionKey;
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${key} requires a nonempty description or descriptionKey`);
+  if (description === undefined) return value;
+  prompts.push({ key, default: value, title: key, purpose: "Tool description", level: "green", placeholders: placeholdersOf(value) });
+  return key;
+}
+
 export interface Assembly {
   use<E>(mech: Mechanism<E>): E;
   lifecycle: LifecycleHooks;
   modelViews: { declaration: NonNullable<Mounted<unknown>["modelViews"]>[number]; owner: string }[];
   inputContext: { declaration: NonNullable<Mounted<unknown>["inputContext"]>[number]; owner: string }[];
   summaryLifecycles: NonNullable<Mounted<unknown>["summaryLifecycle"]>[];
-  tools: { tool: ToolDefinition; owner: string }[];
+  tools: RegisteredTool[];
   prompts: PromptEntry[];
   messageKinds: { kind: MessageKindDeclaration; owner: string }[];
   hooks: { hook: HookDeclaration; owner: string }[];
@@ -124,14 +146,19 @@ export function mountMechanisms(
       summaryLifecycles.push(mounted.summaryLifecycle);
     }
 
+    const inline: PromptEntry[] = [];
     for (const tool of mounted.tools ?? []) {
       if (!validToolName(tool.name)) throw new Error(`Mechanism ${mechanism.id} has an invalid tool name: ${String(tool.name)} (expected ^[a-zA-Z0-9_-]+$)`);
       const other = toolOwners.get(tool.name);
       if (other) throw new Error(`Duplicate tool name: ${tool.name} (mechanisms ${other} and ${mechanism.id})`);
       toolOwners.set(tool.name, mechanism.id);
-      tools.push({ tool, owner: mechanism.id });
+      const key = `${mechanism.id}.tool.${tool.name}`;
+      const resolved = descriptionKey(tool, key, inline);
+      const actionKeys = Object.fromEntries(Object.entries(tool.actions ?? {}).map(([name, action]) =>
+        [name, descriptionKey(action, `${key}.action.${name}`, inline)]));
+      tools.push({ tool, owner: mechanism.id, descriptionKey: resolved, actionKeys });
     }
-    for (const entry of mounted.prompts ?? []) {
+    for (const entry of [...(mounted.prompts ?? []), ...inline]) {
       if (!entry.key.startsWith(`${mechanism.id}.`)) throw new Error(`Mechanism ${mechanism.id} requires prompt keys prefixed with ${mechanism.id}. (received ${entry.key})`);
       prompts.push(entry);
       promptOwners.set(entry.key, mechanism.id);

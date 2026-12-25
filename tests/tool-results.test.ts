@@ -18,7 +18,7 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 
 function setup(results: ToolResult[], options: {
   vision?: boolean; manifest?: AgentManifest; batches?: ReturnType<typeof call>[][];
-  tool?: Partial<ToolDefinition>; hooks?: HookDeclaration[]; fallback?: boolean;
+  tool?: Partial<Omit<ToolDefinition, "description" | "descriptionKey">>; hooks?: HookDeclaration[]; fallback?: boolean;
 } = {}) {
   const errors: HookErrorInfo[] = [];
   const requests: Message[][] = [];

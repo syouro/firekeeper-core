@@ -1,3 +1,4 @@
+import type { RegisteredTool } from "./mechanism.js";
 import { randomUUID } from "node:crypto";
 import type { SpokeWrite } from "./spoke-commit.js";
 import { TurnError } from "./failure.js";
@@ -8,9 +9,8 @@ import type { ConfirmRequest, ToolAuxiliaryBlockReason, ToolAuxiliaryRequest, To
 import type { AgentPlugs, ExternalToolRequest, TurnMaxRoundsInput } from "./types.js";
 
 type Prompts = PromptResolver & { placeholders(key: string): string[] | undefined };
-interface OwnedTool { tool: ToolDefinition; owner: string }
 
-export interface ProjectedTool extends OwnedTool {
+export interface ProjectedTool extends RegisteredTool {
   hasKeepParameter?: true;
   source: "default" | "borrowed";
   // 门面工具本类回合开放的动作，按登记顺序。
@@ -44,7 +44,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const positiveInteger = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 1;
 const failure = (content: string): ToolResult => ({ content, isError: true });
 
-function checkTool({ tool, owner }: OwnedTool, prompts: Prompts, kinds: ReadonlySet<string>): void {
+function checkTool({ tool, owner, descriptionKey, actionKeys }: RegisteredTool, prompts: Prompts, kinds: ReadonlySet<string>): void {
   const where = `Tool ${tool.name} (mechanism ${owner})`;
   if (!Array.isArray(tool.turnKinds)) throw new Error(`${where}: turnKinds must be an array. Use an empty array for a grant-only tool`);
   for (const kind of tool.turnKinds) if (!kinds.has(kind)) throw new Error(`${where}: unregistered turn kind: ${kind}`);
@@ -53,19 +53,19 @@ function checkTool({ tool, owner }: OwnedTool, prompts: Prompts, kinds: Readonly
   if (!names.length) throw new Error(`${where}: actions must not be empty`);
   const properties = isRecord(tool.parameters.properties) ? tool.parameters.properties : undefined;
   if (!properties || !isRecord(properties.action)) throw new Error(`${where}: tools with actions must declare an action parameter`);
-  const placeholders = [...new Set(prompts.placeholders(tool.descriptionKey) ?? [])];
-  if (placeholders.join(",") !== "actions") throw new Error(`${where}: description ${tool.descriptionKey} must include {{actions}} as its only placeholder`);
+  const placeholders = [...new Set(prompts.placeholders(descriptionKey) ?? [])];
+  if (placeholders.join(",") !== "actions") throw new Error(`${where}: description ${descriptionKey} must include {{actions}} as its only placeholder`);
   for (const [name, action] of Object.entries(tool.actions)) {
-    const placeholdersOf = prompts.placeholders(action.descriptionKey);
-    if (!placeholdersOf) throw new Error(`${where}: unregistered prompt for action ${name}: ${action.descriptionKey}`);
-    if (placeholdersOf.length) throw new Error(`${where}: action ${name} prompt ${action.descriptionKey} cannot contain placeholders`);
+    const placeholdersOf = prompts.placeholders(actionKeys[name]);
+    if (!placeholdersOf) throw new Error(`${where}: unregistered prompt for action ${name}: ${actionKeys[name]}`);
+    if (placeholdersOf.length) throw new Error(`${where}: action ${name} prompt ${actionKeys[name]} cannot contain placeholders`);
     for (const param of action.params ?? []) {
       if (param === "action" || !Object.hasOwn(properties, param)) throw new Error(`${where}: action ${name} references undeclared parameter ${param}`);
     }
   }
 }
 
-function checkGrant(grant: ToolGrant, kind: string, tool: OwnedTool | undefined): void {
+function checkGrant(grant: ToolGrant, kind: string, tool: RegisteredTool | undefined): void {
   const where = `Turn kind ${kind} tool ${grant.tool}`;
   if (!tool) throw new Error(`${where} is not registered`);
   if (grant.actions !== undefined) {
@@ -79,23 +79,23 @@ function checkGrant(grant: ToolGrant, kind: string, tool: OwnedTool | undefined)
 
 // 门面工具：描述按开放的动作逐行拼，枚举换成子集，只给没开放动作用的参数去掉。
 function rawSpec(projected: ProjectedTool, prompts: PromptResolver): ToolSpec {
-  const { tool, actions } = projected;
+  const { tool, actions, descriptionKey, actionKeys } = projected;
   if (!tool.actions || !actions) {
     return {
       name: tool.name,
-      description: prompts.get(tool.descriptionKey, tool.descriptionVariables),
+      description: prompts.get(descriptionKey, tool.descriptionVariables),
       parameters: tool.parameters,
     };
   }
   const declared = tool.actions;
-  const lines = actions.map(action => `- ${prompts.get(declared[action].descriptionKey)}`).join("\n");
+  const lines = actions.map(action => `- ${prompts.get(actionKeys[action])}`).join("\n");
   const kept = new Set(actions.flatMap(action => declared[action].params ?? []));
   const dropped = new Set(Object.values(declared).flatMap(action => action.params ?? []).filter(param => !kept.has(param)));
   const properties = Object.fromEntries(Object.entries(tool.parameters.properties as Record<string, unknown>).filter(([name]) => !dropped.has(name)));
   properties.action = { ...(properties.action as Record<string, unknown>), enum: actions };
   const parameters: Record<string, unknown> = { ...tool.parameters, properties };
   if (Array.isArray(tool.parameters.required)) parameters.required = tool.parameters.required.filter(name => !dropped.has(name as string));
-  return { name: tool.name, description: prompts.get(tool.descriptionKey, { actions: lines }), parameters };
+  return { name: tool.name, description: prompts.get(descriptionKey, { actions: lines }), parameters };
 }
 
 function spec(projected: ProjectedTool, prompts: PromptResolver): ToolSpec {
@@ -127,7 +127,7 @@ export function livePlan(
 }
 
 export function planTurnKinds(
-  declared: Record<string, TurnKindDeclaration>, tools: OwnedTool[], prompts: Prompts,
+  declared: Record<string, TurnKindDeclaration>, tools: RegisteredTool[], prompts: Prompts,
   defaultRounds: number, offload = false,
 ): Map<string, TurnKindPlan> {
   const kinds = new Set(Object.keys(declared));

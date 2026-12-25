@@ -16,7 +16,7 @@ function kernelPrompts(): PromptEntry[] {
 
 const placeholder = /\{\{(\w+)\}\}/g;
 
-function placeholdersOf(text: string): string[] {
+export function placeholdersOf(text: string): string[] {
   return [...new Set([...text.matchAll(placeholder)].map(match => match[1]))].sort();
 }
 

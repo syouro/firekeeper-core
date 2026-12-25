@@ -183,7 +183,7 @@ implementations and callbacks in the plugs.
 | `defineMechanism` | Groups a feature and its dependencies | List each dependency in `needs` and mount it first. |
 | `exports` | Shares a mechanism's interface | Pass the original mechanism object from the manifest to `agent.use`. |
 | `storage` | Scopes KV keys and declares tables | Session keys require a conversation ID. |
-| `tools` | Exposes actions to the model | Each `descriptionKey` must reference a registered prompt. |
+| `tools` | Exposes actions to the model | Use inline `description` or a registered `descriptionKey` for each tool and action. |
 | `hooks` | Gates or observes work | Only gates go in `gateOrder`, with the exception below. |
 | `slots` | Places context in the prompt | The refresh mode determines valid layout areas. |
 | `timerHandlers` | Runs scheduled work | Register the handler before scheduling a timer. |

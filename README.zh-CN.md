@@ -178,7 +178,7 @@ API 密钥的脱敏不受长度限制。
 | `defineMechanism` | 组织业务功能和依赖 | 依赖要写进 `needs`，并在清单里排在当前机制之前。 |
 | `exports` | 对外提供机制接口 | 调用 `agent.use` 时传入清单里的原对象。 |
 | `storage` | 按机制隔离键值，声明业务表 | 读写会话级键时要传会话 ID。 |
-| `tools` | 让模型调用业务操作 | 每个 `descriptionKey` 都要指向已登记的提示词。 |
+| `tools` | 让模型调用业务操作 | 工具和动作可用内联 `description` 或指向已登记提示词的 `descriptionKey`，二选一。 |
 | `hooks` | 拦截或观察执行过程 | 只有 gate 才进 `gateOrder`，主压缩钩子除外。 |
 | `slots` | 把上下文放进提示词 | 刷新方式决定槽可以放在哪个区域。 |
 | `timerHandlers` | 按计划执行任务 | 设置定时器前要先登记处理函数。 |

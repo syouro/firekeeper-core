@@ -21,6 +21,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Warned when multiple active agents share one SQLite file in the same process.
 - **Breaking change** — Unknown fields in the manifest, turn kinds, layouts, `defineMechanism` and `mount()` results now throw. Extra host plugs remain valid.
 - Added `UNUSED_SLOT` warnings for mechanism slots absent from every resolved layout.
+- Tools and actions accept inline `description` templates as an alternative to `descriptionKey`.
 
 ## [0.2.1] - 2026-12-23
 

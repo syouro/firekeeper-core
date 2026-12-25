@@ -635,13 +635,15 @@ export interface ToolResult {
   };
 }
 
-/** Metadata for one action in a multi-action tool. */
-export interface ToolAction {
-  /** Prompt key for a single line without placeholders. */
-  descriptionKey: string;
+type ToolDescription =
+  | { description: string; descriptionKey?: never }
+  | { descriptionKey: string; description?: never };
+
+/** One action with an inline description or a prompt key, without placeholders. */
+export type ToolAction = ToolDescription & {
   /** Action-specific parameters. Hidden when no available action uses them. */
   params?: string[];
-}
+};
 
 /** Approval details for a proposed operation. */
 export interface ToolConfirmation {
@@ -652,12 +654,10 @@ export interface ToolConfirmation {
 }
 
 /** A tool registered by a mechanism. Validate business arguments before performing side effects. */
-export interface ToolDefinition {
+export type ToolDefinition = ToolDescription & {
   name: string;
   /** Prevent injection of the offload keep parameter. */
   disableKeepParameter?: true;
-  /** Multi-action descriptions must use only the {{actions}} placeholder. */
-  descriptionKey: string;
   /** Values for rendering an ordinary tool description at assembly. */
   descriptionVariables?: Readonly<Record<string, string | number>>;
   /** Model-facing schema. The kernel does not perform general runtime schema validation. */
@@ -666,7 +666,7 @@ export interface ToolDefinition {
   turnKinds: string[];
   /** Narrow availability from the event snapshot at the start of a turn. */
   available?(event: TurnEventView): boolean;
-  /** Named actions require parameters.properties.action. */
+  /** Named actions require parameters.properties.action and only {{actions}} in the tool description. */
   actions?: Record<string, ToolAction>;
   /** Return undefined to proceed without confirmation. */
   confirm?(args: unknown): ToolConfirmation | undefined;
@@ -675,7 +675,7 @@ export interface ToolDefinition {
    * failed receipts.
    */
   execute(args: unknown, context: ToolContext): Promise<ToolResult>;
-}
+};
 
 /** Include or restrict a registered tool for a turn kind. */
 export interface ToolGrant {
