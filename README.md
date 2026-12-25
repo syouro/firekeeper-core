@@ -2,13 +2,12 @@
 
 # firekeeper-core
 
-A strict TypeScript microkernel for building agents on Node.js. Give it an
-event and it queues the turn, assembles context, runs tools and records the
-conversation. You supply the model, storage, clock and application UI.
+A TypeScript microkernel for stateful AI agents. It runs inside your Node.js app, where it queues turns, assembles context, runs tools and records the conversation. You supply the model, storage, clock and UI.
 
 Business rules live in **mechanisms**. A trial offer, for example, can keep
 its eligibility check, claim tool and redemption record together. The host
-can query the record without calling a model.
+can query the record without calling a model. Declarations are checked at
+startup, and unknown fields throw.
 
 ## Try it without an API key
 
@@ -92,6 +91,8 @@ try {
 `locale: "zh-CN"` for Chinese. Unknown declaration fields throw, and history
 edits enforce linked context and tool rounds. Read the [migration notes](CHANGELOG.md)
 for the tool type changes and other compatibility details.
+
+**In 0.3.1**, use `next(args)` in an `aroundTool` gate for argument rewrites, since implicit in-place changes fail the call.
 
 ## Learn more
 

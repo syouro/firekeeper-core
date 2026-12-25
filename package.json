@@ -1,13 +1,18 @@
 {
   "name": "firekeeper-core",
   "version": "0.3.0",
-  "description": "Composable TypeScript agent kernel for Node.js",
+  "description": "TypeScript microkernel for stateful AI agents: turn queue, context assembly, tool approvals and SQLite history",
   "keywords": [
-    "agent",
     "ai-agent",
+    "ai-agents",
+    "agent",
+    "agent-runtime",
+    "agent-harness",
     "llm",
     "tool-calling",
+    "human-in-the-loop",
     "microkernel",
+    "sqlite",
     "typescript",
     "nodejs"
   ],
