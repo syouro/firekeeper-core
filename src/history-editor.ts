@@ -1,5 +1,5 @@
 import { conversationInfo, newConversationId, type ForkDeps } from "./conversations.js";
-import type { ConversationHistoryEditor } from "./types.js";
+import type { ConversationHistoryEditor, TimelineEntry } from "./types.js";
 
 // 分支只复制所选历史的原行。一次键属于父会话，新的 ID 供图片和切点重映。
 function forkPrefix(
@@ -32,9 +32,35 @@ function forkPrefix(
   return { conversation: conversationInfo(conversation), sourceToTarget, rebuild };
 }
 
-export function historyEditor(deps: ForkDeps, conversation: string, changed: () => void): ConversationHistoryEditor {
-  const { store, summaryLifecycles } = deps;
-  return {
+// IDs are local to one assistant tool batch. Never match a later round's receipt.
+function checkToolRounds(entries: readonly TimelineEntry[]): void {
+  const pending = new Set<string>();
+  let event: string | undefined;
+  for (const { id, message, origin } of entries) {
+    if (message.role === "tool") {
+      if (!message.toolCallId || !pending.delete(message.toolCallId)
+        || (event !== undefined && origin?.event !== undefined && origin.event !== event)) {
+        throw new Error(`Orphan tool result at row ${id}. Delete the entire tool round together`);
+      }
+      continue;
+    }
+    if (pending.size) break;
+    if (message.role === "assistant" && message.toolCalls?.length) {
+      event = origin?.event;
+      for (const call of message.toolCalls) {
+        if (pending.has(call.id)) throw new Error(`Duplicate tool call in tool round at row ${id}`);
+        pending.add(call.id);
+      }
+    }
+  }
+  if (pending.size) throw new Error("Split tool round. Delete the assistant calls and all their results together");
+}
+
+export function historyEditor(deps: ForkDeps, conversation: string, changed: () => void) {
+  const { store, summaryLifecycles, timeline } = deps;
+  let deleted = false;
+  let links: Map<number, number[]> | undefined;
+  const editor: ConversationHistoryEditor = {
     replaceText(id, content) {
       const [row] = store.messagesByIds(conversation, [id]);
       if (!row) throw new Error("Message to edit not found");
@@ -53,7 +79,22 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
       changed();
     },
     deleteMessages(ids) {
-      store.deleteMessages(conversation, ids);
+      if (ids && !ids.length) return;
+      if (ids) {
+        if (!links) {
+          links = new Map();
+          for (const { item, anchorId } of timeline.resolveAnchors(timeline.reader().list(conversation))) {
+            if (anchorId === undefined) continue;
+            const group = links.get(anchorId) ?? [];
+            group.push(item.id);
+            links.set(anchorId, group);
+          }
+        }
+        const expanded = new Set(ids);
+        for (const id of ids) for (const linked of links.get(id) ?? []) expanded.add(linked);
+        store.deleteMessages(conversation, [...expanded]);
+      } else store.deleteMessages(conversation);
+      deleted = true;
       changed();
     },
     invalidateSummary(revisions) {
@@ -69,5 +110,11 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
       changed();
     },
     fork(id, through, ids) { return forkPrefix(deps, conversation, id, through, ids); },
+  };
+  return {
+    editor,
+    validate() {
+      if (deleted && store.hasConversation(conversation)) checkToolRounds(timeline.reader().list(conversation));
+    },
   };
 }

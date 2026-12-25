@@ -1679,6 +1679,7 @@ export interface Agent {
 /** Synchronous edits available within an idle conversation transaction. */
 export interface ConversationHistoryEditor {
   replaceText(id: number, content: string): void;
+  /** Also removes linked context. Leave each tool round complete by the end of the transaction. */
   deleteMessages(ids?: readonly number[]): void;
   invalidateSummary(includeRevisions: boolean): void;
   remove(): void;

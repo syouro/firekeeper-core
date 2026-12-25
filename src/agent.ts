@@ -793,8 +793,10 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           let changed = false;
           const hadConversation = plugs.store.hasConversation(conversation);
           const value = plugs.store.sql.transaction(() => {
-            const result = change(historyEditor(forkDeps, conversation, () => { changed = true; }));
+            const { editor, validate } = historyEditor(forkDeps, conversation, () => { changed = true; });
+            const result = change(editor);
             if (result instanceof Promise) throw new Error("History transactions must complete synchronously");
+            validate();
             if (changed) plugs.store.saveConversationUsage(conversation, undefined);
             return result;
           });

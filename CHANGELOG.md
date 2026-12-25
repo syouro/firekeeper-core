@@ -6,6 +6,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Added `plugs.onWarning` for coded diagnostics. The default uses `process.emitWarning`.
 - Skipped orphan `appendToUser` context in history, compression and forks.
+- History deletion now removes linked context and rolls back split tool rounds at transaction end.
 
 ## [0.2.1] - 2026-12-23
 
