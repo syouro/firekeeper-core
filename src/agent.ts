@@ -490,13 +490,11 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
       const { unsent } = turnImages();
       return unsent.length ? { images: { unsent } } : {};
     };
-    // 正在执行的那一批与这次调用的位置；只在 execute 期间有，fork 靠它补占位。
-    let current: { calls: ToolCall[]; index: number } | undefined;
-    const context: ToolContext = {
+    const acceptedInput = state.accepted && Object.freeze(inputRef(state.accepted));
+    const callContext = (batch: ToolCall[], index: number): ToolContext => ({
+      acceptedInput,
       agentId: id, conversation: event.conversation, turnKind: event.turnKind, clock: plugs.clock, prompts, signal: event.signal,
       fork: options => {
-        if (!current) throw new Error("fork is available only during tool execution");
-        const { calls: batch, index } = current;
         // 这一批的 assistant 行原样带过去：前面的调用已有结果，这次与后面的补占位，分支里没有悬空调用。
         const placeholders: Message[] = batch.slice(index).map((call, offset) => ({ role: "tool", toolCallId: call.id, content: prompts.get(offset === 0 ? "fork.here" : "fork.notRun") }));
         const tail = messages.slice(turnBase);
@@ -507,13 +505,10 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           origin, affixes: { prefix, suffix }, seen: assembled.pending.seen,
         });
       },
-    };
-    // 工具共享上下文，但不能替换引用或改坏核持有的接纳身份。
-    const acceptedInput = state.accepted && Object.freeze(inputRef(state.accepted));
-    Object.defineProperty(context, "acceptedInput", { enumerable: true, get: () => acceptedInput });
-    const pipeline: PipelineContext = {
+    });
+    const pipeline: Omit<PipelineContext, "context"> = {
       spokeWrites,
-      event, view, plan, context, prompts, store: plugs.store, clock: plugs.clock, onHookError: plugs.onHookError,
+      event, view, plan, prompts, store: plugs.store, clock: plugs.clock, onHookError: plugs.onHookError,
       gates: hooks.toolGates.filter(({ hook }) => hook.turnKinds.includes(event.turnKind)),
       observers: hooks.toolObservers,
       state: { denied: false, counts: new Map() },
@@ -644,12 +639,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           state.accepted = started;
           event.signal?.throwIfAborted();
         }
-        current = { calls, index };
         startedCalls.add(call.id);
         stream.push({ type: "tool_start", call });
-        let ran: Awaited<ReturnType<typeof runToolCall>>;
-        try { ran = await runToolCall(call, pipeline); }
-        finally { current = undefined; }
+        const ran = await runToolCall(call, { ...pipeline, context: callContext(calls, index) });
         event.signal?.throwIfAborted();
         const { result, entry } = ran;
         // 只认第一个 end；同批后面的调用不再执行，否则结果要丢，就是没有记录的副作用。

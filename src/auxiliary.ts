@@ -109,14 +109,12 @@ export class AuxiliaryRunner {
     const state = scope?.state ?? this.state;
     const signal = event.signal;
     const messages = structuredClone(request.messages);
-    let executing = false;
     let requestId = "";
     const context: ToolContext = {
       agentId: d.agentId, conversation: event.conversation, turnKind: request.turnKind,
       prompts: d.prompts, clock: d.clock, signal,
       fork: options => {
         if (scope) throw new Error("Auxiliary execution within a tool cannot fork");
-        if (!executing) throw new Error("fork is available only during tool execution");
         return d.fork(options);
       },
     };
@@ -193,10 +191,7 @@ export class AuxiliaryRunner {
         ...(modelSignatures ? { modelSignatures } : {}) });
       for (const call of calls) {
         signal?.throwIfAborted();
-        executing = true;
-        let ran: Awaited<ReturnType<typeof runToolCall>>;
-        try { ran = await runToolCall(call, pipeline); }
-        finally { executing = false; }
+        const ran = await runToolCall(call, pipeline);
         signal?.throwIfAborted();
         if (confirmation.blocked) return confirmation.blocked;
         if (ran.result.end) return result("silent", textOf(ran.result.content));

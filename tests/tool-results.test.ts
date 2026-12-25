@@ -435,3 +435,92 @@ it.each([1, 2])("reports auxiliary exhaustion independently with a limit of %i",
     kind: "spoke", model: "", content: "ok", ...(maxToolRounds === 1 ? { roundLimitReached: true } : {}),
   });
 });
+
+it.each(["once", "always"] as const)("rejects late %s approval after an aroundTool timeout", async decision => {
+  let approve!: (value: typeof decision) => void;
+  const waiting = new Promise<typeof decision>(resolve => { approve = resolve; });
+  let inner!: Promise<ToolResult>;
+  const s = setup([{ content: "sent" }], {
+    manifest: { gateOrder: ["demo.timeout"] },
+    hooks: [{ at: "aroundTool", id: "demo.timeout", kind: "gate", turnKinds: ["chat"],
+      run({ next }) {
+        inner = next();
+        return Promise.race([inner, new Promise<ToolResult>(resolve =>
+          setTimeout(() => resolve({ content: "timed out", isError: true }), 1))]);
+      } }],
+    tool: { confirm: () => ({ describe: "send", grantKey: "send" }) },
+  });
+  const turn = await s.send({ confirmer: () => waiting });
+  expect(turn.outcome.kind).toBe("spoke");
+  expect(turn.history[0].content).toBe("timed out");
+  approve(decision);
+  await expect(inner).rejects.toThrow("Tool call was already settled");
+  expect(s.execute).not.toHaveBeenCalled();
+  expect(s.agent.toolPermits.list()).toEqual([]);
+});
+
+it("handles ignored next() promises when a detached approval arrives after settlement", async () => {
+  let approve!: () => void;
+  const waiting = new Promise<"once">(resolve => { approve = () => resolve("once"); });
+  const s = setup([], {
+    manifest: { gateOrder: ["demo.detach"] },
+    hooks: [{ at: "aroundTool", id: "demo.detach", kind: "gate", turnKinds: ["chat"],
+      run({ next }) { void next(); return { content: "skipped" }; } }],
+    tool: { confirm: () => ({ describe: "send" }) },
+  });
+  expect((await s.send({ confirmer: () => waiting })).outcome.kind).toBe("spoke");
+  approve();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(s.execute).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("drains a started tool when a gate exits early (throw=%s)", async throws => {
+  const events: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const s = setup([], {
+    manifest: { gateOrder: ["demo.early"] },
+    hooks: [{ at: "aroundTool", id: "demo.early", kind: "gate", turnKinds: ["chat"],
+      run({ next }) {
+        void next();
+        if (throws) throw new Error("gate failed");
+        return { content: "gate returned" };
+      } }],
+    tool: { async execute() {
+      events.push("started");
+      await pending;
+      events.push("finished");
+      return { content: "done" };
+    } },
+  });
+  const turn = s.send().then(({ outcome }) => { events.push(outcome.kind); });
+  await new Promise(resolve => setImmediate(resolve));
+  try { expect(events).toEqual(["started"]); }
+  finally { release(); }
+  await turn;
+  expect(events).toEqual(["started", "finished", throws ? "failed" : "spoke"]);
+});
+
+it("rejects a stale fork during the next call while preserving the live call's position", async () => {
+  let stale!: () => unknown;
+  let failure: unknown;
+  const s = setup([], {
+    batches: [[call("a"), call("b"), call("c")]],
+    tool: { async execute(_, ctx) {
+      if (!stale) {
+        stale = () => ctx.fork({ id: "stale" });
+        return { content: "first" };
+      }
+      if (!failure) {
+        try { stale(); } catch (error) { failure = error; }
+        ctx.fork({ id: "live" });
+      }
+      return { content: "later" };
+    } },
+  });
+  expect((await s.send()).outcome.kind).toBe("spoke");
+  expect(failure).toMatchObject({ message: expect.stringContaining("only during tool execution") });
+  expect(stale).toThrow(/only during tool execution/);
+  expect(s.agent.timeline.list("live", { kinds: ["tool"] }).map(row => row.message.content))
+    .toEqual(["first", expect.stringContaining("branched at this call"), expect.stringContaining("after the branch point")]);
+});

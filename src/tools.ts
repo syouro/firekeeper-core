@@ -258,6 +258,8 @@ function readConfirmation(raw: unknown): ToolConfirmation | undefined | "invalid
 const DECISIONS = new Set(["once", "always", "deny", "timeout", "interrupted", "undelivered"]);
 
 interface ToolExecution {
+  open: boolean;
+  body?: Promise<ToolResult>;
   ran: boolean;
   writes?: SpokeWrite[];
   end?: ToolResult["end"];
@@ -271,19 +273,22 @@ function toolReceipt(result: ToolResult): ToolResult {
 }
 
 async function executeTool(tool: ToolDefinition, args: unknown, p: PipelineContext,
-  writes: SpokeWrite[] | undefined): Promise<ToolResult> {
+  writes: SpokeWrite[] | undefined, lease: ToolExecution): Promise<ToolResult> {
   const run = p.runAuxiliary;
-  if (!run && !writes) return tool.execute(args, p.context);
   const scope = new AbortController();
   let pending: Promise<void> | undefined;
   const context: ToolContext = {
     ...p.context,
+    fork(options) {
+      if (!lease.open || scope.signal.aborted) throw new Error("fork is available only during tool execution");
+      return p.context.fork(options);
+    },
     ...(writes ? { onSpokeCommit(write: SpokeWrite) {
-      if (scope.signal.aborted) throw new Error("Register reply commit callbacks only during the current tool call");
+      if (!lease.open || scope.signal.aborted) throw new Error("Register reply commit callbacks only during the current tool call");
       writes.push(write);
     } } : {}),
     ...(run ? { runAuxiliary(request: ToolAuxiliaryRequest) {
-      if (scope.signal.aborted) return Promise.reject(new Error("Auxiliary requests are allowed only during the current tool execution"));
+      if (!lease.open || scope.signal.aborted) return Promise.reject(new Error("Auxiliary requests are allowed only during the current tool execution"));
       if (pending) return Promise.reject(new Error("Auxiliary requests from the same tool must run serially"));
       const signal = request.signal ? AbortSignal.any([scope.signal, request.signal]) : scope.signal;
       const work = run({ ...request, signal }, tool.name);
@@ -293,8 +298,11 @@ async function executeTool(tool: ToolDefinition, args: unknown, p: PipelineConte
     } } : {}),
   };
   Object.defineProperty(context, "acceptedInput", { enumerable: true, get: () => p.context.acceptedInput });
-  try { return await tool.execute(args, context); }
-  finally {
+  try {
+    p.event.signal?.throwIfAborted();
+    if (!lease.open) throw new Error("Tool call was already settled");
+    return await tool.execute(args, context);
+  } finally {
     // 插件提前退出也不能留下仍持有父回合资源的节点。
     scope.abort();
     await pending;
@@ -363,6 +371,8 @@ async function confirmAndExecute(
           decision = "undelivered";
         }
         p.event.signal?.throwIfAborted();
+        // A gate may have returned while approval was pending. Even a persistent grant is stale now.
+        if (!executed.open) throw new Error("Tool call was already settled");
         // 确认器是外层实现：不认识的值一律按没执行（fail-closed）。
         if (typeof decision !== "string" || !DECISIONS.has(decision)) {
           return block("invalid", p.prompts.get("tools.confirmUnknown", { decision: String(decision), describe }));
@@ -387,7 +397,8 @@ async function confirmAndExecute(
   const writes: SpokeWrite[] | undefined = p.spokeWrites ? [] : undefined;
   let output: ToolResult;
   try {
-    output = await executeTool(tool, args, p, writes);
+    executed.body = executeTool(tool, args, p, writes, executed);
+    output = await executed.body;
     if (!isRecord(output)) throw new TypeError(`Tool ${tool.name} returned an invalid result`);
   } catch (error) {
     if (executionId !== undefined) p.execution?.finish(executionId, "failed", { error: errorText(error) });
@@ -406,6 +417,7 @@ async function confirmAndExecute(
 function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed: ToolExecution) {
   const layer = async (index: number, args: unknown): Promise<ToolResult> => {
     p.event.signal?.throwIfAborted();
+    if (!executed.open) throw new Error("Tool call was already settled");
     if (index === p.gates.length) return confirmAndExecute(entry, call, args, p, executed);
     const { hook, owner } = p.gates[index];
     const by = { id: hook.id, mechanism: owner };
@@ -419,7 +431,10 @@ function wrap(entry: ProjectedTool, call: ToolCall, p: PipelineContext, executed
         next: next => {
           if (used) throw new Error("next can be called only once");
           used = true;
-          return layer(index + 1, next === undefined ? args : next);
+          const work = layer(index + 1, next === undefined ? args : next);
+          // A gate may abandon next(). Keep its rejection observable to awaiters without an unhandled rejection.
+          void work.catch(() => {});
+          return work;
         },
       });
     } catch (error) {
@@ -440,7 +455,7 @@ export async function runToolCall(call: ToolCall, p: PipelineContext): Promise<{
   entry?: ProjectedTool;
   preview?: { images: NonNullable<ToolResult["currentTurnImages"]>; keep: boolean };
 }> {
-  const executed: ToolExecution = { ran: false };
+  const executed: ToolExecution = { open: true, ran: false };
   const entry = p.plan.tools.get(call.name);
   const stripped = entry?.hasKeepParameter ? stripKeepParam(call) : { call, keep: false };
   call = stripped.call;
@@ -457,7 +472,14 @@ export async function runToolCall(call: ToolCall, p: PipelineContext): Promise<{
       const count = (p.state.counts.get(call.name) ?? 0) + 1;
       p.state.counts.set(call.name, count);
       if (entry.limit !== undefined && count > entry.limit) result = failure(p.prompts.get("tools.limitReached", { name: call.name, limit: entry.limit }));
-      else result = await wrap(entry, call, p, executed);
+      else {
+        try { result = await wrap(entry, call, p, executed); }
+        finally {
+          // Stop pending approvals, but drain any body already started. Its errors go through toolFailure.
+          executed.open = false;
+          if (executed.body) await executed.body.catch(() => {});
+        }
+      }
     }
   }
   await runToolObservers(p.observers, { event: p.view, call: Object.freeze({ id: call.id, name: call.name, args: call.args }), result, ran: executed.ran }, p.onHookError);

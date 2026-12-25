@@ -2,6 +2,10 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased / 0.3.1
+
+- Scoped tool execution and `ctx.fork()` to each call. Gates that finish early drain started tools and invalidate pending approvals.
+
 ## [0.3.0] - 2026-12-25
 
 ### Breaking changes
