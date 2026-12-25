@@ -674,8 +674,10 @@ Use `agent.timeline` to read stored messages. Mechanisms declare custom
 `messageKinds` and can append their own entries through `ctx.timeline`.
 
 An `appendToUser` row attaches to the nearest preceding visible user input.
-For user-origin context, both stored event IDs must match when present.
-Retries use the accepted input ID. A missing event or a mechanism's own
+For user-origin context with both event IDs present, the context event must
+match the input event or the latest retry recorded for that exact input row.
+Forks use the accepted event ID on copies of retry-linked context because
+retry records stay in the parent. A missing event or a mechanism's own
 system or self event uses the nearest input. The kernel checks each row
 before grouping adjacent entries for rendering. Missing and mismatched
 anchors produce `ORPHAN_APPEND_TO_USER` via `plugs.onWarning` (by default

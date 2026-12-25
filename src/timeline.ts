@@ -77,6 +77,7 @@ function isUserAnchor(item: TimelineEntry, model: Reading["model"]): boolean {
 
 interface ResolvedEntry {
   item: TimelineEntry;
+  canonicalEvent?: string;
   anchorId?: number;
 }
 
@@ -292,7 +293,16 @@ export class Timeline {
         continue;
       }
       const event = item.origin?.by === "user" ? item.origin.event : undefined;
-      if (!anchor || (event !== undefined && anchor.origin?.event !== undefined && event !== anchor.origin.event)) {
+      const original = anchor?.origin?.event;
+      const mismatch = event !== undefined && original !== undefined && event !== original;
+      if (anchor && mismatch) {
+        const accepted = this.store.acceptedInput(anchor.conversation, original);
+        if (accepted?.messageId === anchor.id && accepted.lastEventId === event) {
+          resolved.push({ item, anchorId: anchor.id, canonicalEvent: original });
+          continue;
+        }
+      }
+      if (!anchor || mismatch) {
         const reason = anchor ? "the preceding user event does not match" : "no preceding user input";
         this.warn({ code: "ORPHAN_APPEND_TO_USER", kind: item.kind, messageId: item.id,
           conversation: item.conversation, message: `Skipping ${item.kind} row ${item.id}: ${reason}` });
@@ -306,13 +316,18 @@ export class Timeline {
   // Resolve against the original window before a selective fork can remove an anchor.
   forkRows(conversation: string, from?: number, selected?: ReadonlySet<number>, through?: number): StoredRow[] {
     const rows = selected ? this.store.listMessages(conversation, { before: through === undefined ? undefined : through + 1 }) : this.modelRows(conversation, from);
-    const keep = new Set<number>();
-    for (const { item, anchorId } of this.resolveAnchors(rows.map(entry))) {
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const copies: StoredRow[] = [];
+    for (const { item, anchorId, canonicalEvent } of this.resolveAnchors(rows.map(entry))) {
       if (!this.kinds.has(item.kind) && this.reading(item.kind).model.as === "exclude") continue;
       if (selected && (!selected.has(item.id) || (anchorId !== undefined && !selected.has(anchorId)))) continue;
-      keep.add(item.id);
+      // Forks have no accepted-input records. Preserve the verified link on the child copy.
+      const row = byId.get(item.id)!;
+      copies.push(canonicalEvent !== undefined && row.origin
+        ? { ...row, origin: { ...row.origin, event: canonicalEvent } }
+        : row);
     }
-    return rows.filter(row => keep.has(row.id));
+    return copies;
   }
 
   // 从末尾分页往回找：长会话的行里可能存着原图，不能为找最近一条把整个会话读出来。

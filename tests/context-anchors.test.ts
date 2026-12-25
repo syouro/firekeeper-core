@@ -1,3 +1,4 @@
+import { defineMechanism } from "../src/index.js";
 import { expect, it, vi } from "vitest";
 import { historyFixture, refs, row } from "./history-fixture.js";
 
@@ -72,4 +73,44 @@ it("omits orphan rows from both forks and avoids rebinding a selectively omitted
   expect(contents("child")).toEqual(["A", "B", "legacy", "C"]);
   expect(contents("prefix")).toEqual(["A", "C"]);
   expect(agent.timeline.list("c").map(r => r.id)).toEqual([a, b, ref, bad, c]);
+});
+
+it("links retry afterTurn context in the parent and both forks without copying retry state", async () => {
+  const notes = defineMechanism({ id: "notes", mount: ctx => ({
+    messageKinds: [{ id: "notes.ref", role: "user", author: "system", model: {
+      as: "appendToUser", render: entries => `[${entries[0].message.content}]`,
+    } }],
+    hooks: [{ id: "notes.after", kind: "observe", at: "afterTurn", turnKinds: ["chat"], run({ event }) {
+      if (event.id === "retry") ctx.timeline.append(event.conversation, {
+        kind: "notes.ref", content: "note-retry", origin: { by: event.by, event: event.id, source: event.source },
+      });
+    } }],
+  }) });
+  const inputs: unknown[] = [];
+  const { agent, store, send, warnings } = historyFixture({ mechanisms: [notes] }, {
+    model: { async *stream({ messages }) {
+      inputs.push(messages[0].content);
+      if (inputs.length === 1) throw new Error("offline");
+      yield { type: "content", delta: "ok" };
+    } },
+  });
+  expect(await send("orig")).toMatchObject({ kind: "failed", reason: "model" });
+  expect(await send("retry", "orig")).toMatchObject({ kind: "spoke" });
+  const ids = agent.timeline.list("c").map(e => e.id);
+  await agent.conversations.fork("c", { id: "child" });
+  await agent.editHistory("c", edit => edit.fork("prefix", ids.at(-1)!, ids));
+  for (const conversation of ["c", "child", "prefix"]) {
+    const outcome = await agent.dispatch({
+      conversation, id: "next", turnKind: "chat", source: "test", by: "user",
+      input: { text: "next" }, reply: { to: "inline" },
+    }).outcome;
+    expect(outcome.kind).toBe("spoke");
+    expect(inputs.at(-1)).toBe("hello[note-retry]");
+    expect(agent.timeline.list(conversation, { kinds: ["notes.ref"] })[0].origin?.event)
+      .toBe(conversation === "c" ? "retry" : "orig");
+    if (conversation !== "c") expect(store.acceptedInput(conversation, "orig")).toBeUndefined();
+  }
+  expect(warnings).toEqual([]);
+  await agent.editHistory("c", edit => edit.deleteMessages([ids[0]]));
+  expect(agent.timeline.list("c", { kinds: ["notes.ref"] })).toEqual([]);
 });
