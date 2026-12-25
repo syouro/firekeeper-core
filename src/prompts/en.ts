@@ -1,6 +1,6 @@
 import type { BuiltinPromptKey } from "./defaults.js";
 
-/** English templates for all built-in keys. Supply them through promptOverrides. */
+/** Default English templates for all built-in keys. */
 export const PROMPTS_EN: Readonly<Record<BuiltinPromptKey, string>> = Object.freeze({
   "tools.keepParam": "Optional. Large results may be removed from context after this turn to save space. You can fetch them again. Set this to true if you will need the full result for later reference.",
   "tools.elidedResult": "[info] The tool result has been removed from context. Its original content is no longer shown.",

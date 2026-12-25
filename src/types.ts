@@ -1236,6 +1236,8 @@ export interface UnregisteredMessageKindInfo {
 
 /** Static assembly configuration passed to createAgent. */
 export interface AgentManifest {
+  /** Language of kernel prompts and inspection labels. Defaults to English. */
+  locale?: "en" | "zh-CN";
   /** Static instructions. The kernel prepends the system slot unless explicitly placed. Blank strings are ignored. */
   system?: string;
   /** Fallback for unregistered message kinds without a saved reading. Defaults to keep. */

@@ -104,20 +104,21 @@ At lookup, a defined `readPromptOverride(key)` value takes precedence over
 the static override, then the default. Validate live edits before returning
 them. `checkRuntimePrompt` checks for the full declared placeholder set.
 
-### English prompt overrides
+### Locale and prompt overrides
 
-The optional English pack covers all 37 built-in templates. It leaves the
-Chinese defaults, registry metadata and mechanism prompts unchanged. Check
-the built-in subset before adding keys registered by your own mechanisms.
+The default `locale: "en"` selects English templates, inspection metadata
+and kernel labels. Set `locale: "zh-CN"` to retain the previous Chinese
+defaults. Overrides apply on top of that selection. A locale change leaves
+mechanism text and stored history untouched. The `PROMPTS_EN` export from
+`firekeeper-core/prompts/en` remains available for explicit overrides.
 
 ```ts
 import type { BuiltinPromptKey } from "firekeeper-core";
-import { PROMPTS_EN } from "firekeeper-core/prompts/en";
 
 const custom = {
   "tools.unknown": "Tool {{name}} is unavailable.",
 } satisfies Partial<Record<BuiltinPromptKey, string>>;
-const promptOverrides = { ...PROMPTS_EN, ...custom, "trial.claim": "Claim a trial." };
+const promptOverrides = { ...custom, "trial.claim": "Claim a trial." };
 ```
 
 Pass `promptOverrides` in the plugs for the trial example. Without the trial

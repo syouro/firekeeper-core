@@ -4,6 +4,9 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased / 0.3.0
 
+- **Breaking change — English is now the default.** Set `manifest.locale` to
+  `"zh-CN"` to retain Chinese prompts, tool receipts, summary instructions
+  and inspection labels.
 - Added `plugs.onWarning` for coded diagnostics and exported the `AgentWarningCode`
   union. The default uses `process.emitWarning`.
 - Kept retry context written by `afterTurn` linked to the accepted input across forks.

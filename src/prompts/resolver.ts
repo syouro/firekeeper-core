@@ -1,13 +1,24 @@
-import type { PromptEntry, PromptResolver } from "../types.js";
+import type { AgentManifest, PromptEntry, PromptResolver } from "../types.js";
 import { DEFAULTS } from "./defaults.js";
-import { REGISTRY } from "./registry.js";
+import { PROMPTS_EN } from "./en.js";
+import { ENGLISH_METADATA, REGISTRY } from "./registry.js";
 
-function kernelPrompts(): PromptEntry[] {
+type Locale = NonNullable<AgentManifest["locale"]>;
+
+export interface LocalizedPrompts extends PromptResolver {
+  readonly labels: Readonly<{ image: string; savedPrefix: string; savedSuffix: string }>;
+}
+
+function kernelPrompts(locale: Locale): PromptEntry[] {
   const registered = new Set<string>(REGISTRY.map(entry => entry.key));
   for (const key of Object.keys(DEFAULTS)) {
     if (!registered.has(key)) throw new Error(`Unregistered prompt: ${key}`);
   }
   return REGISTRY.map(entry => {
+    if (locale === "en") {
+      const [title, purpose] = ENGLISH_METADATA[entry.key];
+      return { ...entry, title, purpose, default: PROMPTS_EN[entry.key] };
+    }
     const value = DEFAULTS[entry.key];
     if (value === undefined) throw new Error(`Missing default for prompt: ${entry.key}`);
     return { ...entry, default: value };
@@ -65,12 +76,13 @@ export function createPromptResolver(
   entries: PromptEntry[] = [],
   overrides: Record<string, string> = {},
   readOverride?: (key: string) => string | undefined,
-): PromptResolver & {
+  locale: Locale = "en",
+): LocalizedPrompts & {
   placeholders(key: string): string[] | undefined;
   entries(): { entry: Required<PromptEntry>; overridden: boolean; value: string }[];
 } {
   const registry = new Map<string, Required<PromptEntry>>();
-  for (const entry of [...kernelPrompts(), ...entries]) {
+  for (const entry of [...kernelPrompts(locale), ...entries]) {
     if (registry.has(entry.key)) throw new Error(`Duplicate prompt registration: ${entry.key}`);
     const used = placeholdersOf(entry.default);
     const placeholders = entry.placeholders ?? used;
@@ -89,6 +101,9 @@ export function createPromptResolver(
     if (extra.length) throw new Error(`Override for prompt ${key} uses undeclared placeholder ${extra.join(", ")} (declared [${entry.placeholders.join(", ")}])`);
   }
   return {
+    labels: Object.freeze(locale === "en"
+      ? { image: "[Image]", savedPrefix: "Saved prefix", savedSuffix: "Saved suffix" }
+      : { image: "[图片]", savedPrefix: "已保存前缀", savedSuffix: "已保存后缀" }),
     has(key) { return registry.has(key); },
     placeholders(key) { return registry.get(key)?.placeholders; },
     // 核的在前，然后按登记顺序；value 是生效的模板，占位符不替换。

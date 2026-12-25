@@ -192,9 +192,11 @@ implementations and callbacks in the plugs.
 2. List each gate exactly once in `gateOrder`, except the `onCompress` main stage.
 3. A tool with `actions` needs exactly one distinct description placeholder, `{{actions}}`.
 
-Most built-in prompts default to Chinese. For English, import `PROMPTS_EN`
-from `firekeeper-core/prompts/en` and pass `promptOverrides: { ...PROMPTS_EN, ...custom }`
-in the plugs. TypeScript callers can check built-in keys with
+**Starting in 0.3.0, built-in prompts default to English.** Set
+`locale: "zh-CN"` in the manifest to keep the previous Chinese prompts,
+tool receipts and summary instructions. Mechanism prompts and host-supplied
+text keep their original language. Use `plugs.promptOverrides` for specific
+templates. TypeScript callers can check built-in keys with
 `satisfies Partial<Record<BuiltinPromptKey, string>>` using the type from
 `firekeeper-core`. Add mechanism keys separately.
 

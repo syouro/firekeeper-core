@@ -187,8 +187,9 @@ API 密钥的脱敏不受长度限制。
 2. 除 `onCompress` 的主段外，每个 gate 都要在 `gateOrder` 里恰好出现一次。
 3. 声明了 `actions` 的工具，其描述模板只能使用 `{{actions}}` 这一个占位符，且必须包含它。
 
-内置提示词默认大多是中文。要换成英文，从 `firekeeper-core/prompts/en` 导入
-`PROMPTS_EN`，在第二个参数里传入 `promptOverrides: { ...PROMPTS_EN, ...custom }`。
+**从 0.3.0 起，内置提示词默认使用英文。** 在 manifest 里设置 `locale: "zh-CN"`
+即可保留原有的中文提示词、工具回执和压缩指令。机制提示词和宿主提供的文本保持原样。
+单条提示词可用 `plugs.promptOverrides` 覆盖。
 使用 TypeScript 时，可以从 `firekeeper-core` 导入类型 `BuiltinPromptKey`，
 用 `satisfies Partial<Record<BuiltinPromptKey, string>>` 检查内置键的拼写，再合并机制自定义键。
 

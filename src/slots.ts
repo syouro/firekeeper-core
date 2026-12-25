@@ -1,3 +1,4 @@
+import type { LocalizedPrompts } from "./prompts/resolver.js";
 import { isSwitchLevel, type LiveSwitches, type SwitchableSlot } from "./switches.js";
 import { report } from "./hooks.js";
 import { copyLayoutItem, isCacheBreak as isBreak } from "./slot-layout.js";
@@ -60,7 +61,7 @@ export interface AssembleInput {
   conversation: string;
   turnKind: string;
   view: TurnEventView;
-  prompts: PromptResolver;
+  prompts: LocalizedPrompts;
   clock: Clock;
   store: AgentStore;
   signal?: AbortSignal;
@@ -442,8 +443,8 @@ export class Slots {
     const suffix = input.savedAffixes ? input.savedAffixes.suffix : await collect("suffix", layout.suffix);
 
     if (sources && input.savedAffixes) {
-      if (prefix) sources.push({ area: "prefix", id: "已保存前缀", start: 0, end: prefix.length });
-      if (suffix) sources.push({ area: "suffix", id: "已保存后缀", start: 0, end: suffix.length });
+      if (prefix) sources.push({ area: "prefix", id: input.prompts.labels.savedPrefix, start: 0, end: prefix.length });
+      if (suffix) sources.push({ area: "suffix", id: input.prompts.labels.savedSuffix, start: 0, end: suffix.length });
     }
     const system = parts.length ? parts.join("\n\n") : undefined;
     // 切点指向下一段的开头；前面或后面没有内容的不交。

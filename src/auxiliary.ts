@@ -1,3 +1,4 @@
+import type { LocalizedPrompts } from "./prompts/resolver.js";
 import { randomUUID } from "node:crypto";
 import { elideToolMessages } from "./tool-offload.js";
 import { eventView, report, type HookSet } from "./hooks.js";
@@ -5,7 +6,7 @@ import { appendText, checkToolContent, newBudget, project, textOf } from "./imag
 import { ModelRequestError } from "./model-error.js";
 import type { ModelRequests } from "./model-requests.js";
 import { livePlan, resolveMaxToolRounds, runToolCall, type PipelineContext, type TurnKindPlan } from "./tools.js";
-import type { AgentStore, AuxiliaryRequest, AuxiliaryResult, Clock, HookErrorInfo, ImagePolicy, Message, ModelUsage, PromptResolver, ToolCall, ToolContext, TurnEvent } from "./types.js";
+import type { AgentStore, AuxiliaryRequest, AuxiliaryResult, Clock, HookErrorInfo, ImagePolicy, Message, ModelUsage, ToolCall, ToolContext, TurnEvent } from "./types.js";
 import type { AgentPlugs, ModelSignatures, ToolAuxiliaryRequest, ToolAuxiliaryResult } from "./types.js";
 
 export function addModelUsage(previous: ModelUsage | undefined, next: ModelUsage): ModelUsage {
@@ -23,7 +24,7 @@ interface AuxiliaryDeps {
   plans: Map<string, TurnKindPlan>;
   models: ModelRequests;
   store: AgentStore;
-  prompts: PromptResolver;
+  prompts: LocalizedPrompts;
   clock: Clock;
   imagePolicy: Required<ImagePolicy>;
   onError?: (info: HookErrorInfo) => void;

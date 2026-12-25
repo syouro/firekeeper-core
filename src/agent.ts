@@ -113,7 +113,8 @@ export function createAgent(manifest: AgentManifest, plugs: AgentPlugs): Agent {
 
 function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: ReturnType<typeof createPromptAccess>): Agent {
   checkManifestFields(manifest);
-  const system = manifest.system;
+  const { system, locale = "en" } = manifest;
+  if (locale !== "en" && locale !== "zh-CN") throw new Error('manifest.locale must be "en" or "zh-CN"');
   if (system !== undefined && typeof system !== "string") throw new Error("manifest.system must be a string");
   const warn = warningReporter(plugs.onWarning);
   const messageReadings = new MessageReadings(plugs.store, manifest.unregisteredMessageKind, warn);
@@ -167,7 +168,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
     timers: timers.handle(mechanism.id),
   }));
   timers.register(assembly.timerHandlers);
-  const prompts = createPromptResolver(assembly.prompts, plugs.promptOverrides, plugs.readPromptOverride);
+  const prompts = createPromptResolver(assembly.prompts, plugs.promptOverrides, plugs.readPromptOverride, locale);
   access.bind(prompts);
   for (const { tool, owner, descriptionKey } of assembly.tools) {
     if (!prompts.has(descriptionKey)) throw new Error(`Tool ${tool.name} (mechanism ${owner}) has an unregistered description: ${descriptionKey}`);

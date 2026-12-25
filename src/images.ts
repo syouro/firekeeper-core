@@ -1,3 +1,4 @@
+import type { LocalizedPrompts } from "./prompts/resolver.js";
 import { checkLimits, isLimitField } from "./image-settings.js";
 import { errorText } from "./failure.js";
 import { modelErrorDetails } from "./model-error.js";
@@ -237,7 +238,7 @@ export interface ProjectionInput {
   // 本回合第一条消息的下标：inline 回合成功后才整轮落库，历史长度就是回合边界。
   start: number;
   policy: ImagePolicy & Required<Pick<ImagePolicy, "user" | "tool">>;
-  prompts: PromptResolver;
+  prompts: LocalizedPrompts;
 }
 
 export interface Projected {
@@ -304,7 +305,7 @@ export function project(
       }
       // 来源：Hearth core/providers/types.ts，工具回执文字与同批图像分别投影。
       if (bare && tool && current && data !== undefined) {
-        parts.push({ type: "text", text: "[图片]" });
+        parts.push({ type: "text", text: prompts.labels.image });
         if (vision) {
           sent.push(imageKey(index, ordinal));
           bridge.push({ type: "image", mediaType: part.mediaType, data });
