@@ -8,6 +8,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Skipped orphan `appendToUser` context in history, compression and forks.
 - History deletion now removes linked context and rolls back split tool rounds at transaction end.
 - Preserved message readings across unloads and added `unregisteredMessageKind` for unknown history.
+- Paused repeated automatic compression when the post-compression baseline exceeds the threshold.
 
 ## [0.2.1] - 2026-12-23
 

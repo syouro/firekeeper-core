@@ -1,3 +1,4 @@
+import type { Warn } from "./warnings.js";
 import { report, type HookSet } from "./hooks.js";
 import { withoutElided } from "./images.js";
 import { ModelRequestError } from "./model-error.js";
@@ -12,6 +13,7 @@ import type { AgentStore, Clock, CompressConfig, CompressContext, CompressNowRes
 const KEY = { owner: "kernel", key: "compress" } as const;
 const FIELDS = ["thresholdTokens", "keepRecentTurns", "maxSummaryChars"] as const;
 const MAX_BACKOFF_TURNS = 8;
+const BASELINE_GROWTH = 0.25;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1;
@@ -124,6 +126,7 @@ interface ActiveCompressRun extends Omit<CompressRun, "auxiliary"> {
 }
 
 export interface CompressorDeps {
+  warn: Warn;
   currentOffload(): Required<OffloadConfig> | undefined;
   store: AgentStore;
   timeline: Timeline;
@@ -143,13 +146,38 @@ export class Compressor {
   // 只在内存；成功或重启清零，手动压缩不受限。
   private readonly backoff = new Map<string, { failures: number; skip: number }>();
 
+  private readonly baselines = new Map<string, { threshold: number; input?: number }>();
+
   constructor(private readonly deps: CompressorDeps) {}
 
-  forget(conversation: string): void { this.backoff.delete(conversation); }
+  forget(conversation: string): void {
+    this.backoff.delete(conversation);
+    this.baselines.delete(conversation);
+  }
+
+  // Only main-model usage counts. Capture the first request before tool receipts inflate the turn.
+  observeInput(conversation: string, input: number): void {
+    const baseline = this.baselines.get(conversation);
+    if (!baseline || baseline.input !== undefined) return;
+    if (input <= baseline.threshold) {
+      this.baselines.delete(conversation);
+      return;
+    }
+    baseline.input = input;
+    this.deps.warn({ code: "COMPRESSION_THRESHOLD_BELOW_BASELINE", conversation,
+      message: `thresholdTokens (${baseline.threshold}) is below the post-compression baseline (${input}). `
+        + `Automatic compression will wait for ${Math.ceil(baseline.threshold * BASELINE_GROWTH)} more input tokens.` });
+  }
 
   // end.ok反映A是否提交；A后取消仍向调用方抛出，调用方可读summary确认已生效内容。
   async maybe(run: CompressRun, manual = false): Promise<CompressNowResult> {
     const settings = this.deps.settings.current();
+    const baseline = this.baselines.get(run.conversation);
+    if (baseline && baseline.threshold !== settings.thresholdTokens) this.baselines.delete(run.conversation);
+    else if (!manual && baseline?.input !== undefined
+      && (run.lastInput ?? 0) < baseline.input + baseline.threshold * BASELINE_GROWTH) {
+      return { ok: false, reason: "nothing-to-compress" };
+    }
     if (!manual && (!settings.automatic || (run.lastInput ?? 0) <= settings.thresholdTokens)) return { ok: false, reason: "nothing-to-compress" };
     const waiting = this.backoff.get(run.conversation);
     if (!manual && waiting && waiting.skip > 0) {
@@ -169,6 +197,7 @@ export class Compressor {
         ok = true;
         // 后段取消不撤销已提交摘要，退避也必须在提交时清零，不能等后段返回。
         this.backoff.delete(run.conversation);
+        this.baselines.set(run.conversation, { threshold: settings.thresholdTokens });
         run.committed();
       };
       run.signal?.throwIfAborted();

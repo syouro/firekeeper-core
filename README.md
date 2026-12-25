@@ -382,7 +382,11 @@ the threshold and eligible older history. It cannot bound a running tool loop.
 Limit large tool results and leave room for the next request.
 
 Automatic compression stops before a `seen: false` row and keeps an input
-and its attached context together.
+and its attached context together. If the first reported input after
+compression still exceeds the threshold, the agent emits
+`COMPRESSION_THRESHOLD_BELOW_BASELINE`. Automatic compression waits for
+growth of at least 25% of the threshold above that baseline. The baseline
+is local to the conversation in this process. Manual compression stays available.
 
 The default summarizer trims whitespace and rejects empty text. Its minimum
 is the larger of 5% of `maxSummaryChars` and one third of the previous summary

@@ -192,7 +192,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
   });
   const settings = compressDefaults ? new CompressSettingsStore(plugs.store, plugs.clock, compressDefaults) : undefined;
   const compressor = settings ? new Compressor({
-    currentOffload,
+    currentOffload, warn,
     store: plugs.store, timeline, slots, prompts, clock: plugs.clock, models, settings, onError: plugs.onHookError,
     selectModel: plugs.selectCompressionModel, beginOperation: plugs.beginOperation,
   }) : undefined;
@@ -578,6 +578,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, access: Retur
           modelSignatures = signatures;
           if (metadata.usage) {
             addUsage(metadata.usage);
+            compressor?.observeInput(event.conversation, metadata.usage.inputTokens);
             usages.set(event.conversation, { ...metadata.usage, updatedAt: plugs.clock.now() });
           }
           stream.push(metadata);
