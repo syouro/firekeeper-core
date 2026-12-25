@@ -1,362 +1,97 @@
-[English](https://github.com/syouro/firekeeper-core/blob/main/README.md) | [简体中文](https://github.com/syouro/firekeeper-core/blob/main/README.zh-CN.md)
+[English](README.md)
 
-# Firekeeper
+# firekeeper-core
 
-核只管工具循环、时间线和上下文装配。业务写成机制，模型、存储、时钟由你注入。
+这是一个运行在 Node.js 上的 TypeScript 智能体微内核，装配时会严格检查声明。
+宿主提交事件，内核按会话排队、组装上下文、调用工具并记录历史。模型、存储、时钟和聊天界面由宿主提供。
 
-Firekeeper 是用 TypeScript 写的 Agent 微内核。**机制**是注册到核里的业务模块。
-例如，发放试用资格时，你可以把领取记录、资格检查和领取工具写在同一个机制里。
-宿主应用想查领取时间，直接读取机制的导出即可，无需请求模型。
+业务规则封装在**机制（mechanism）**里。例如，试用资格检查、领取工具和领取记录可以放在同一个机制里。
+宿主也能直接查询记录，无需调用模型。
 
-| 核负责 | 你负责 |
-| --- | --- |
-| 按会话排队，执行工具循环 | 决定哪些事件触发回合、任务如何编排 |
-| 检查工具授权，调用拦截钩子 | 制定权限规则、实现审批界面、处理工具的实际副作用 |
-| 拼装提示词，选取发给模型的历史 | 决定带上哪些业务数据、何时刷新 |
-| 写入时间线，执行迁移 | 选择存储实现，设计业务表和数据保留策略 |
-| 调用模型端口，报告每次尝试 | 选择服务商、适配网关、配置重试和计算费用 |
-| 记录投递结果，调用回调 | 部署服务、鉴权、界面、MCP 传输和通知渠道 |
+## 无需 API 密钥，先在本地试用
 
-```text
-宿主 -- dispatch(event) --> Firekeeper -- stream / outcome --> 宿主
-                                |
-                  +-------------+-------------+
-                  |                           |
-               业务机制                    注入的端口
-             工具、钩子、槽              模型、存储、时钟
-```
-
-## 安装
-
-使用 **Node.js 22+**。所有 JavaScript 入口共用一份 ES 模块构建。
-在已启用同步加载 ESM 的 Node.js 版本（如 22.22.0）上，CommonJS 可直接
-使用 `require()`。其他情况下可使用动态 `import()`。
+需要 Node.js 22+。如果使用 SQLite 适配器，即便是内存数据库，也要安装下面的原生驱动。
 
 ```sh
-npm install firekeeper-core
+npm install firekeeper-core "better-sqlite3@>=12.10.0 <14"
+cp node_modules/firekeeper-core/examples/chat-tool.mjs .
+node chat-tool.mjs "37 C"
+node chat-tool.mjs last
+node chat-tool.mjs --interactive
 ```
 
-SQLite 适配器需要另装可选的原生依赖。即使数据库用 `:memory:`，也需要这个驱动。
-下面两个本地示例都用到了它。
+[单文件示例](examples/chat-tool.mjs)使用离线脚本模型，实际调用温度换算工具。
+第二次启动时会从 `./chat-tool.db` 读出上次的结果 `37°C = 98.6°F`。
+用 `FIREKEEPER_DB` 指定其他数据库，输入 `/quit` 退出交互模式。
+加上 `--trace` 可以查看模型收到的系统提示词、工具参数定义和回执。
 
-```sh
-npm install "better-sqlite3@>=12.10.0 <14"
-```
+想用编程助手改写示例，可以直接复制这段话。
 
-如果找不到原生绑定，检查安装日志和 `npm config get ignore-scripts`。若当前 npm
-支持[安装脚本审批](https://docs.npmjs.com/cli/commands/npm-install-scripts/)，用
-`npm install-scripts ls` 核对，只在项目中批准可信驱动，再运行 `npm rebuild better-sqlite3`。
-**每个 SQLite 库只运行一个活跃的 agent 实例**。即使在同一进程，实例之间也没有会话队列或定时器互斥。
+> 把 chat-tool.mjs 改成千米和英里换算助手。同步修改系统提示词、工具参数定义、参数校验和离线模型。
+> 保留 SQLite 历史记录。分别启动两个进程，先测试换算，再用 last 验证上次的结果。
 
-使用 TypeScript 时，请安装 `@types/node`，在 `compilerOptions` 里加入
-`"types": ["node"]`，把 `module` 和 `moduleResolution` 都设为 `NodeNext`。
+## 接入真实模型
 
-## 快速开始
-
-### 离线恢复会话
-
-保存为 `example.mjs`，连续执行两次 `node example.mjs`，无需 API 密钥。
-从空数据库开始，第一次会看到 `Messages in context: 1`，第二次是
-`Messages in context: 3`，最后一行都是 `spoke`。多出来的两条消息就是上次的输入和回复。
-
-```js
-import { createAgent } from "firekeeper-core";
-import { SystemClock } from "firekeeper-core/clock";
-import { SqliteStore } from "firekeeper-core/adapters/sqlite";
-
-const store = new SqliteStore("./example.db");
-const model = {
-  async *stream({ messages }) {
-    yield { type: "content", delta: `Messages in context: ${messages.length}` };
-    yield { type: "metadata", model: "local" };
-  },
-};
-const agent = createAgent({ turnKinds: { chat: {} } }, {
-  model, store, clock: new SystemClock(),
-  promptOverrides: { "tools.unknown": "Tool {{name}} is unavailable." },
-});
-
-try {
-  const turn = agent.dispatch({
-    id: crypto.randomUUID(), by: "user", source: "example",
-    conversation: "demo", turnKind: "chat",
-    input: { text: "Hello" }, reply: { to: "inline" },
-  });
-  for await (const chunk of turn.stream) {
-    if (chunk.type === "content") process.stdout.write(chunk.delta);
-  }
-  const result = await turn.outcome;
-  process.stdout.write(`\n${result.kind}\n`);
-} finally {
-  await agent.close();
-  store.close();
-}
-```
-
-### 把一条业务规则写成机制
-
-保存为 `trial.mjs`，执行 `node trial.mjs`。每个会话只能领取一次试用资格。
-第一次调用时，工具把领取时间写入会话存储。第二次调用时，钩子在工具执行前拦截。
-宿主通过 `agent.use` 读出第一次的领取时间。
+设置 `OPENAI_API_KEY` 和 `OPENAI_MODEL`，选择支持工具调用的 Chat Completions 模型。
+兼容网关可另设 `OPENAI_BASE_URL`。保存为 `time.mjs`，运行 `node time.mjs`。
+会话内容会发送到指定端点。
 
 ```js
 import { createAgent, defineMechanism } from "firekeeper-core";
-import { FrozenClock } from "firekeeper-core/clock";
+import { OpenAICompatibleModel } from "firekeeper-core/adapters/openai";
 import { SqliteStore } from "firekeeper-core/adapters/sqlite";
+import { SystemClock } from "firekeeper-core/clock";
 
-const trial = defineMechanism({
-  id: "trial", storage: { keys: { claimed: { category: "state", scope: "session" } } },
-  mount({ storage, clock }) {
-    const claimedAt = id => storage.kv.get("claimed", id);
-    return {
-      exports: { claimedAt },
-      prompts: [{ key: "trial.claim", title: "Claim", purpose: "Tool description",
-        level: "green", placeholders: [], default: "Start a trial." }],
-      tools: [{ name: "claim", turnKinds: ["chat"], descriptionKey: "trial.claim",
-        parameters: { type: "object" }, async execute(_, { conversation }) {
-          storage.kv.set("claimed", clock.now(), conversation);
-          return { content: "claimed" };
-        } }],
-      hooks: [{ id: "trial.once", at: "aroundTool", kind: "gate", turnKinds: ["chat"],
-        run({ event, call, next }) {
-          return call.name === "claim" && claimedAt(event.conversation) !== undefined
-            ? { content: "already claimed", isError: true } : next();
-        } }],
-    };
-  },
+const time = defineMechanism({
+  id: "time",
+  mount: ({ clock }) => ({
+    tools: [{
+      name: "utc_now", turnKinds: ["chat"],
+      description: "读取当前 UTC 时间。",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      async execute() { return { content: new Date(clock.now()).toISOString() }; },
+    }],
+  }),
+});
+const model = new OpenAICompatibleModel({
+  apiKey: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL,
+  baseURL: process.env.OPENAI_BASE_URL,
 });
 const store = new SqliteStore(":memory:");
-const agent = createAgent({ mechanisms: [trial], turnKinds: { chat: {} }, gateOrder: ["trial.once"] },
-  { store, clock: new FrozenClock(42), model: { async *stream() {} } });
+const agent = createAgent({
+  locale: "zh-CN", system: "回答时间问题前，务必调用 utc_now。",
+  mechanisms: [time], turnKinds: { chat: {} },
+}, { model, store, clock: new SystemClock() });
 try {
-  const conversation = agent.conversations.create().id;
-  const claim = () => agent.tools.run({ conversation, turnKind: "chat", source: "demo",
-    grants: [{ tool: "claim" }], call: { name: "claim", args: {} } });
-  console.log((await claim()).content, (await claim()).content);
-  console.log(agent.use(trial).claimedAt(conversation));
-} finally { await agent.close(); store.close(); }
+  const turn = agent.dispatch({
+    id: crypto.randomUUID(), by: "user", source: "cli", conversation: "demo",
+    turnKind: "chat", input: { text: "现在几点了？" }, reply: { to: "inline" },
+  }, { stream: false });
+  const result = await turn.outcome;
+  console.log(result.kind === "spoke" ? result.text : result);
+} finally {
+  try { await agent.close(); } finally { store.close(); }
+}
 ```
 
-第一行输出 `claimed already claimed`，第二行输出 `42`，就是时钟固定的毫秒数。
-`agent.tools.run` 按显式授权直接调用工具，经过工具钩子，全程无需模型参与。
-这里的领取限制只对当前存储里的同一会话生效。
+## 核心概念
 
-### 换用远程模型
-
-设置环境变量 `OPENAI_API_KEY` 和 `OPENAI_MODEL`，把 `example.mjs` 里的
-`const model = …` 声明替换成下面这段。再次运行时，程序会把会话历史发送给远程端点。
-若不想发送之前的内容，请换用空数据库。
-
-```js
-import { OpenAICompatibleModel } from "firekeeper-core/adapters/openai";
-
-const { OPENAI_API_KEY, OPENAI_MODEL } = process.env;
-if (!OPENAI_API_KEY || !OPENAI_MODEL) throw new Error("Set OPENAI_API_KEY and OPENAI_MODEL");
-const model = new OpenAICompatibleModel({
-  apiKey: OPENAI_API_KEY, model: OPENAI_MODEL,
-  defaultHeaders: { "User-Agent": "TrialDemo/1.0", "x-client-id": "demo" },
-});
-```
-
-适配器使用 Chat Completions 协议，提供 DeepSeek 和 Gemini Vertex 选项。
-没有原生 Anthropic 适配器。要接入 Anthropic，请自行实现 `ModelPort` 或使用兼容网关。
-
-`OpenAICompatibleModel` 和 `DeepSeekModel` 在构造时复制 `defaultHeaders`。
-非法请求头会被拒绝，也不能用任何大小写形式覆盖 `Authorization` 或 `x-goog-api-key`。
-设置自定义请求头后，适配器会关闭 SDK 日志和自动重定向。
-诊断信息按值匹配并隐藏长度至少为 8 个字符的自定义头值。较短的值可能原样出现。
-API 密钥的脱敏不受长度限制。
-
-## 原语速查
-
-`createAgent(manifest, plugs)` 的第一个参数声明要装配的能力，第二个参数提供具体实现和回调。
-
-| 原语 | 解决什么 | 使用约束 |
-| --- | --- | --- |
-| `ModelPort` | 流式返回模型输出 | 返回异步可迭代对象，响应 `request.signal` 的取消信号。 |
-| `AgentStore` | 持久化历史和机制状态 | 先 `await agent.close()`，再关闭存储。 |
-| `Clock` | 提供时间和定时能力 | 测试时调用 `advance(ms)` 推进 `FrozenClock`。 |
-| `turnKinds` | 为不同回合选择工具和布局 | 分发前先登记回合种类。 |
-| `defineMechanism` | 组织业务功能和依赖 | 依赖要写进 `needs`，并在清单里排在当前机制之前。 |
-| `exports` | 对外提供机制接口 | 调用 `agent.use` 时传入清单里的原对象。 |
-| `storage` | 按机制隔离键值，声明业务表 | 读写会话级键时要传会话 ID。 |
-| `tools` | 让模型调用业务操作 | 工具和动作可用内联 `description` 或指向已登记提示词的 `descriptionKey`，二选一。 |
-| `hooks` | 拦截或观察执行过程 | 只有 gate 才进 `gateOrder`，主压缩钩子除外。 |
-| `slots` | 把上下文放进提示词 | 刷新方式决定槽可以放在哪个区域。 |
-| `timerHandlers` | 按计划执行任务 | 设置定时器前要先登记处理函数。 |
-
-1. `oneShot` 只能放在 `system`，`baselineDelta` 必须同时放在 `system` 和 `prefix`。
-2. 除 `onCompress` 的主段外，每个 gate 都要在 `gateOrder` 里恰好出现一次。
-3. 声明了 `actions` 的工具，其描述模板只能使用 `{{actions}}` 这一个占位符，且必须包含它。
-
-**从 0.3.0 起，内置提示词默认使用英文。** 在 manifest 里设置 `locale: "zh-CN"`
-即可保留原有的中文提示词、工具回执和压缩指令。机制提示词和宿主提供的文本保持原样。
-单条提示词可用 `plugs.promptOverrides` 覆盖。
-使用 TypeScript 时，可以从 `firekeeper-core` 导入类型 `BuiltinPromptKey`，
-用 `satisfies Partial<Record<BuiltinPromptKey, string>>` 检查内置键的拼写，再合并机制自定义键。
-
-使用 SQLite 时，可用 `new SqliteStore(path, { busyTimeoutMs: 5000 })` 设置锁等待时间，
-默认 5,000 毫秒。`store.checkpoint()` 默认以 `PASSIVE` 模式执行 WAL 检查点操作。
-备份时请先 `await store.backup(destinationPath)`，再关闭数据库。
-
-SQLite 运维、装配、上下文、审批、定时器和投递的详细规则见[机制指南（英文）](https://github.com/syouro/firekeeper-core/blob/main/docs/mechanisms.md)。
-
-### 组合机制
-
-在 `needs` 里声明依赖，在 `mount(ctx)` 中用 `ctx.use(dep)` 读取导出，见[完整示例](docs/mechanisms.md#sharing-a-dependency)。
-各机制可用 `snapshot` 槽提供静态指引，在 `layout.system` 同组排列，共用规则交给独立的策略机制。
-普通槽漏放进布局不会报错，也不会进入上下文或账本。硬约束用 gate 或确认执行。
-装配要等待 `provide`，应透传 `input.signal`，设置短超时或使用缓存。账本 `chars` 只反映文本长度，
-精确用量以模型返回为准。开关槽可能降低前缀缓存命中率。
-
-### 图片与预览
-
-在支持看图的适配器上声明 `vision: true`。PNG、JPEG 和 WebP 使用纯 base64。
-可从 `firekeeper-core` 导入 `IMAGE_MEDIA_TYPES` 和下表中的默认上限常量。
-非法附件会导致输入被拒，非法工具图会变成占位。
-
-| `manifest.images` 可选字段 | 默认值 | 适用范围 |
-| --- | --- | --- |
-| `maxUserImages` | `MAX_USER_IMAGES`（4） | 每次用户输入的附件图片张数 |
-| `maxToolImages` | `MAX_TOOL_IMAGES`（4） | 每条工具回执的 `content` 图片张数，含坏图占用的位置 |
-| `maxImageBase64` | `MAX_IMAGE_BASE64`（10,485,760） | 单张图的 base64 字符数 |
-| `maxTurnBase64` | `MAX_TURN_BASE64`（20,971,520） | 本回合新增图片的 base64 字符总数 |
-
-四项都须为正的安全整数，并满足 `maxTurnBase64 >= maxImageBase64`。
-运行中可调用 `agent.images.configure({ maxUserImages: 6 })`，无需重启。
-它只把传入的字段保存到 agent 级存储，返回全部四项生效值。
-`agent.images.reset("maxUserImages")` 恢复单项清单默认值，
-`agent.images.reset()` 恢复全部四项。无效修改会保留原设置。
-
-每轮出队开始执行时取快照。排队中的回合使用新值，已开始的回合沿用旧值。
-预检时用 `const limits = agent.images.settings()` 取当前值，再传给
-`checkUserParts(parts, where, undefined, limits)` 和 `inputDigest(input, limits)`。
-调低上限可能影响重试。重试条件和重启后覆盖值与新默认值的关系见
-[运行中修改图片上限](docs/mechanisms.md#changing-image-limits-at-runtime)。
-
-每次工具续轮都会重发本回合仍可发送的图片。调大上限会随轮数增加请求体积和费用。
-保留的图片以 base64 存入 SQLite，会话分叉时会再复制一份。
-服务商限制更严时，拒绝请求按模型错误处理。预览图没有张数上限，
-仅受单图大小与回合剩余额度约束，`maxToolImages` 对预览无效。
-
-`tool_result.images` 只计正文中通过校验的图，`droppedImages` 只计校验损失。
-在 `spoke` 或 `silent` 结局里查 `outcome.images?.unsent` 可了解未送达的图，含预览。
-用户图默认按 `all`、工具图按 `current-turn` 投影。`currentTurnImages` 仅适用于校验后
-归一为纯字符串的成功回执，含图片或 `note` 的块数组会让预览被忽略。
-非 `inline` 回合需设 `toolImageBatch: "images-only"`。只有启用卸载并使用内核注入的
-`keep: true` 参数才能请求保留预览。`ToolResult.keep` 只管普通正文。
-详见[图片策略与示例](docs/mechanisms.md#images-and-previews)。
-
-### 工具调用
-
-同批调用串行执行。`parameters` 向模型描述参数，运行时请在最内层 `aroundTool` gate
-[校验最终参数](docs/mechanisms.md#validate-arguments-and-handle-failures)。
-非法 JSON 和进入 gate 前就无效的动作不计入 `limit`。gate 拦截或改坏动作、审批未过、
-抛错和 `isError` 都计次。预期失败请返回可操作的提示。`confirm` 或 `execute` 抛错时，
-除已取消外，`onHookError` 会收到 `at: "tool"`。在 `next()` 后按敏感模式处理失败回执，保留有用的业务提示。
-
-工具返回 `end: { kind: "silent" }` 会停止同批后续调用，触发沉默的整个工具轮不写入历史。
-只有 `"deny"` 会收回本回合剩余工具，此后无法再靠工具沉默。确认超时只跳过当前调用。
-
-### 回合能力
-
-用 `turnKinds: { work: { allowSpokeCommit: true, allowDynamicFallback: true } }`
-给自定义回合开启两项能力。两项都要求用户发起且原路回复（`by: "user"`、`reply.to: "inline"`）。
-前者允许工具在输入接纳后通过 `ctx.onSpokeCommit` 登记写入，后者允许动态选择备用模型。
-`chat` 默认都开启，`group-chat` 默认只开动态备用，其他种类默认都关闭。可分别设为 `false` 关闭。
-
-### 备用模型
-
-在清单里设置 `modelRetry: { primaryAttempts: 1, fallbackAttempts: 1 }`，
-并用 `plugs.fallbackModel` 指定固定备用。允许动态备用的回合可改用
-`selectFallbackModel(input)` 选择备用，返回 `undefined` 即禁用本次备用。
-`selectTurnModel` 选定主端口后，内核不会自动使用全局备用。
-
-配置 `readModelRetry()` 后，每次请求都用它的返回值替代清单策略。
-返回 `undefined`、设置损坏或抛错时，只尝试一次主端口。
-未配选择器时，热读策略只能在允许动态备用的用户原路回复主请求（含工具续轮）中使用全局备用。
-辅助与压缩请求的去向见[备用模型路由表（英文）](docs/mechanisms.md#model-fallback)。
-
-[会话路由示例](docs/mechanisms.md#adapters-and-conversation-headers)展示如何为不同会话缓存带独立请求头的端口，
-用 `selectCompressionModel` 单独选择压缩模型，并在删除会话时清理缓存。
-
-## 可靠性与用量统计
-
-每次分发都用新的事件 ID。同一会话的回合依次执行。流式文本可能不完整，
-最终以 `turn.outcome` 的 `spoke`、`silent`、`gated` 或 `failed` 为准。
-只需要最终结果时，把 `{ stream: false }` 作为 `dispatch` 的第二个参数。
-
-`ToolConfirmer` 返回的 Promise 只存在于内存。收到取消信号时，确认器应返回
-`"interrupted"`。重启后仍挂起的审批应按中断处理。进程崩溃后，核无法补记决定或恢复等待。
-确认器抛错或返回的 Promise 被拒绝时，工具不会执行，原始异常只交给宿主的 `onHookError`。
-
-外部操作可能已成功，进程却在记账前崩溃。请用稳定业务键保证幂等。`ToolContext` 没有调用 ID，
-`acceptedInput` 也并非每次都有。`onSpokeCommit` 只保护同库事务写入。
-宿主投递回调报错时 `onHookError` 收到 `at: "delivery"`，机制观察者报错则为 `at: "onDelivered"`。
-
-统计用量时，在宿主或一个机制里用 `onModelAttempt` 记一次账。主请求、辅助请求和压缩请求都按
-`(requestId, attempt)` 尽力上报一次，覆盖重试、回退和失败。
-成功请求的用量也可能出现在回合总计里，两边相加会重复计算。
-
-核先调用宿主回调，再按挂载顺序调用已启用机制的观察钩子。
-`onModelAttempt` 和 `onModelError` 同步触发，核不等待返回的 Promise，预算计数应在同步段更新。
-只有宿主能收到模型原始异常。`deliver` 和 `delivery.post` 写入成功后会依次等待 `onDelivered`。
-
-- `usage: null` 表示用量未知，缺少缓存命中数也表示未知。自定义端口可以用
-  `request.reportUsage?.(usage, modelName)` 上报累计值，以此回调或元数据中最后收到的有效值为准。
-- OpenAI 适配器遇到输出截断时，`onModelError` 收到的 `info.details.code` 为
-  `MODEL_OUTPUT_LIMIT`，本次尝试的 `finishReason` 为 `"length"`。
-  这次响应里的工具调用均不会执行，由宿主决定是否继续。
-
-### 端点兼容性
-
-`OpenAICompatibleModel` 不回传推理内容。`DeepSeekModel` 在开启思考并提供工具时回传推理内容，
-需确认网关兼容 `thinking` 和 `reasoning_effort`。
-
-下面三个选项默认都是 `false`。
-
-- `stripPriorTurnReasoning` 只在发出的副本上去掉最后一条用户消息之前的推理内容。
-  DeepSeek 开启思考并使用工具时，请保持默认值。
-- `toolChoiceNone` 在无工具请求里发送 `tool_choice: "none"`，同时省略 `tools`。
-  只对支持这个组合的端点启用，标准 OpenAI 端点可能拒绝该请求。
-- `ignoreUnexpectedToolCalls` 丢弃无工具请求里意外返回的工具调用。
-  在非空白正文出现前，暂存开头的推理和空白。最终没有正文仍会失败。
-  清单里设置 `modelRetry: { primaryAttempts: 2 }` 可让符合条件的失败再试一次，
-  包括可重试的传输错误。适配器本身不会额外重试。
-
-## 历史、压缩与缓存
-
-`await agent.conversations.fork("demo")` 从已有会话分出新会话，
-复制当前摘要、可见消息和已缓存的槽基线。此后两条时间线各自演进。
-
-分叉也复制槽已见版本和最近用量。仅在有摘要时触发 `summaryLifecycle.fork`。
-会话 KV 与业务表要由机制显式复制。在工具内分叉当前会话请用 `ctx.fork()`，避免排队等待自身。
-详见[状态复制示例](docs/mechanisms.md#forks-and-mechanism-state)。
-
-| 清单设置 | 对过去回合工具结果的影响 |
+| 组成 | 宿主如何使用 |
 | --- | --- |
-| 省略 `offload` | 不卸载工具结果。 |
-| `offload: {}` | 未标记且长度大于 500 个字符的结果，在发给模型的历史和压缩材料中替换为占位文本。 |
-| `offload: { autoMinChars: 0 }` | 关闭自动替换，保留显式控制。 |
+| 清单（manifest） | 注册回合类型和机制。`system` 默认放在系统提示词最前面，也可以在 `layout.system` 中指定 `"system"` 的位置。 |
+| 机制 | 从 `mount` 同步返回工具、门控钩子、上下文槽和导出接口。执行有副作用的操作前先校验工具参数。 |
+| 接口（plugs） | 注入模型、存储和时钟，通过 `onWarning` 处理带错误码的警告。每个 SQLite 文件只运行一个活跃实例。 |
+| 回合 | 提交事件，按需消费流并等待结果。因工具轮数达到上限而强制收尾时，结果会带上 `roundLimitReached: true`。 |
+| 时间线 | 查阅历史、分叉会话和压缩早期回合。卸载机制后，内核仍会沿用已保存的消息读取规则。 |
 
-卸载保留原始时间线。改写较早的工具结果可能降低前缀复用率。
-`CACHE_BREAK` 为支持显式切点的适配器标记系统提示词的分界。
-缓存是否命中取决于服务商和提示词，无法保证。
+**从旧版升级到 0.3.0 时，请在清单中设置 `locale: "zh-CN"` 来保留中文内置提示词、工具回执和压缩指令。**
+默认语言已改为英文。声明中含有未知字段会报错，编辑历史时会联动删除关联上下文并检查工具调用与结果是否完整。
+工具类型变更等兼容性细节见[更新日志](CHANGELOG.md)。
 
-要启用压缩，可以设置 `compress: { thresholdTokens: 72000, keepRecentTurns: 2 }`，
-并在每种回合的 `layout.system` 里放入 `"recap"`。下一次新回合开始时，
-只有上次输入用量严格超过阈值且存在可压缩的历史，才会触发自动压缩。
-它无法限制正在运行的工具循环。请控制单次工具返回的大小，为下一次请求留出空间。
+## 继续阅读
 
-自动压缩的切点会停在 `seen: false` 行之前，并保持输入与附加上下文完整。
+- [运行时参考](docs/reference.zh-CN.md)介绍安装、TypeScript、模型网关、图片预算、用量统计和压缩。
+- [机制指南（英文）](docs/mechanisms.md)介绍依赖、提示词覆盖、审批、上下文、定时器和投递。
+- 在源码目录依次运行 `npm install`、`npm run typecheck`、`npm test`、`npm run build` 和 `node tests/package-smoke.mjs`。测试无需密钥。
 
-默认摘要器会去掉首尾空白、拒绝空文本。最低长度取 `maxSummaryChars` 的 5%
-和上次摘要长度的三分之一中较大者，两者都向上取整。默认上限为 4,000，
-因此首次摘要的长度至少为 200。超长时先截到上限，再追加省略号。长度按 JavaScript 字符串计算。
-
-## 开发与许可
-
-在源码目录依次执行 `npm install`、`npm run typecheck`、`npm test` 和
-`npm run build`。测试无需 API 密钥。
-
-[Apache-2.0](https://github.com/syouro/firekeeper-core/blob/main/LICENSE) · [NOTICE](https://github.com/syouro/firekeeper-core/blob/main/NOTICE)
+[Apache-2.0](LICENSE) · [NOTICE](NOTICE)

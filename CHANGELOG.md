@@ -31,6 +31,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking change** — Unknown fields in tool grants, compression settings, tools, actions and slots now throw. `mount()` must return registrations synchronously.
 - Empty `system` placements work with unset instructions. Inline template errors explain how to supply or escape variables.
 - Shipped `examples/chat-tool.mjs`, an offline CLI demo with a real conversion tool and SQLite history across restarts.
+- Rewrote both READMEs and moved the detailed tutorials and runtime reference into the packaged English and Chinese guides.
 
 ## [0.2.1] - 2026-12-23
 

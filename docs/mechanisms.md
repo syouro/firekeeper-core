@@ -1,9 +1,9 @@
-[English README](https://github.com/syouro/firekeeper-core/blob/main/README.md) | [简体中文](https://github.com/syouro/firekeeper-core/blob/main/README.zh-CN.md)
+[English README](../README.md) | [简体中文](../README.zh-CN.md)
 
 # Mechanisms
 
 A mechanism owns a business rule and the state needed to apply it. In the
-[trial example](https://github.com/syouro/firekeeper-core/blob/main/README.md#put-a-business-rule-in-one-mechanism),
+[trial example](reference.md#put-a-business-rule-in-one-mechanism),
 the host grants access to a tool, the gate checks eligibility, the tool
 records the claim and the host reads the result through an export.
 
