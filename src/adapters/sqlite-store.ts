@@ -150,15 +150,18 @@ const KERNEL_MIGRATIONS: { id: string; sql: string }[] = [
     sql: `
       ALTER TABLE summaries ADD COLUMN inherited INTEGER NOT NULL DEFAULT 0 CHECK (inherited IN (0, 1));
       ALTER TABLE summary_revisions ADD COLUMN inherited INTEGER NOT NULL DEFAULT 0 CHECK (inherited IN (0, 1));
-      -- A merge can archive the zero cutoff. A selective copy can remap it to the first local row.
+      -- A selective fork can remap zero to its first local ID. A later merge archives that cutoff.
+      UPDATE summary_revisions AS r SET inherited = 1
+      WHERE r.upto = 0 OR NOT EXISTS (
+        SELECT 1 FROM messages m WHERE m.conversation_id = r.conversation_id AND m.id < r.upto
+      );
       UPDATE summaries SET inherited = 1
       WHERE upto = 0
-         OR conversation_id IN (SELECT conversation_id FROM summary_revisions WHERE upto = 0)
+         OR conversation_id IN (SELECT conversation_id FROM summary_revisions WHERE inherited = 1)
          OR NOT EXISTS (
            SELECT 1 FROM messages
            WHERE messages.conversation_id = summaries.conversation_id AND messages.id < summaries.upto
          );
-      UPDATE summary_revisions SET inherited = 1 WHERE upto = 0;
     `,
   },
 ];

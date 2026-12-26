@@ -161,17 +161,20 @@ it("upgrades zero-cutoff recaps and preserves inherited active and archived summ
   expect(reopened.sql.all("PRAGMA foreign_key_check")).toEqual([]);
 });
 
-it.each(["compressed", "selective", "empty"])("protects a legacy %s fork when its cutoff is positive", async scenario => {
+it.each(["compressed", "selective", "selective then compressed", "empty"])("protects a legacy %s fork when its cutoff is positive", async scenario => {
   const path = join(dir, "legacy-fork.db");
   const legacy = openLegacy(path);
   legacy.ensureConversation("parent", 1);
   legacy.insertMessages("parent", [message("only in parent")], 1);
   legacy.createConversation({ id: "child", createdAt: 2, updatedAt: 2, forkFrom: "parent" });
   const ids = scenario === "empty" ? [] : legacy.insertMessages("child", [message("visible"), message("recent")], 2);
-  const upto = scenario === "compressed" ? ids[1] : ids[0] ?? 1;
-  if (scenario === "compressed") {
+  const compressed = scenario === "compressed" || scenario === "selective then compressed";
+  const upto = compressed ? ids[1] : ids[0] ?? 1;
+  if (compressed) {
+    // A selective fork remaps the view fork's zero cutoff to its first local ID before compression archives it.
+    const previous = scenario === "compressed" ? 0 : ids[0];
     legacy.sql.run(`INSERT INTO summary_revisions (conversation_id, upto, content, updated_at, archived_at)
-      VALUES ('child', 0, 'parent recap', 2, 3)`);
+      VALUES ('child', ?, 'parent recap', 2, 3)`, previous);
   }
   legacy.sql.run("INSERT INTO summaries VALUES ('child', ?, 'inherited recap', 3)", upto);
   legacy.close();
@@ -184,6 +187,8 @@ it.each(["compressed", "selective", "empty"])("protects a legacy %s fork when it
     expect(agent.compress.canRebuildFromStoredRows("child")).toBe(false);
     expect(await agent.compress.now("child", { rebuild: true })).toEqual({ ok: false, reason: "not-rebuildable" });
     expect(store.loadSummary("child")).toEqual({ upto, content: "inherited recap", updatedAt: 3, inherited: true });
+    if (compressed) expect(store.sql.get("SELECT inherited FROM summary_revisions WHERE conversation_id = 'child'"))
+      .toEqual({ inherited: 1 });
   } finally { await agent.close(); }
 });
 
