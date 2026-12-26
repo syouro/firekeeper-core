@@ -3,6 +3,37 @@
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Include short Git commit hashes for key changes in each release.
 
+## [0.4.0] - 2026-12-26
+
+[v0.3.2..v0.4.0](https://github.com/syouro/firekeeper-core/compare/v0.3.2..v0.4.0)
+
+### Added
+
+- `e006c27` — Use the `DeliverGuard` variant `{ since: "wake", scope: "conversation" }`
+  with `deliver`, `record` or `delivery.post` to cancel a write only when a newer
+  user row appears in the target conversation. `"since-wake"` remains store-wide.
+- `e4da625` — `agent.compress.now(id, { rebuild: true })` rebuilds a summary from
+  eligible stored rows and replaces it atomically. Failure or cancellation
+  before commit preserves the old summary. Check current eligibility with
+  `agent.compress.canRebuildFromStoredRows(id)`. An inherited recap returns
+  `"not-rebuildable"` because the child lacks the full source history.
+- `bede098` — Opt into a soft text budget for main-loop tool results with
+  `offload.turnMaxChars`. Kept results stay intact. The first overrun per
+  turn emits `TURN_TOOL_BUDGET_EXCEEDED` with counts only.
+  `offload: { turnMaxChars }` also enables prior-turn offloading with
+  `autoMinChars: 500` and injects `keep` on eligible tools. For a turn-only
+  budget use `offload: { turnMaxChars, autoMinChars: 0 }`. This still offers `keep`.
+
+### Storage and upgrades
+
+- `07b406c` — `ConversationSummary.inherited?: true` tracks recaps that depend
+  on ancestor history across forks, compression and observer replacements.
+  **Custom stores must persist `inherited` on active summaries and archived revisions.**
+- `20b9e97`, `c7aa607` — **SQLite migration `011`** checks active and archived
+  cutoffs for inherited history, including selective forks compressed later.
+  A 0.3.x selective fork made after its parent view fork was compressed can
+  lack that evidence. [Check its history before rebuilding](docs/reference.md#rebuilding-a-summary).
+
 ## [0.3.2] - 2026-12-26
 
 [`v0.3.1..v0.3.2`](https://github.com/syouro/firekeeper-core/compare/v0.3.1..v0.3.2)
