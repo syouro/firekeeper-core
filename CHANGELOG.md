@@ -1,6 +1,14 @@
 # Changelog
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Include short Git commit hashes for key changes in each release.
+
+## [0.3.2] - 2026-12-26
+
+[`v0.3.1..v0.3.2`](https://github.com/syouro/firekeeper-core/compare/v0.3.1..v0.3.2)
+
+- `816d388` — Invalidating slots during a turn now prevents pending reads and deltas from restoring stale snapshots or baselines in the next turn or a tool fork.
+- `a4fcd25` — **Behavior change** — Selective history forks that omit summarized rows now return `rebuild: true` without copying the parent summary. Callers that ignore this flag lose the recap in the child. Rebuild it from the child's history.
 
 ## [0.3.1] - 2026-12-25
 

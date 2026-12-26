@@ -1722,6 +1722,11 @@ export interface ConversationHistoryEditor {
   fork(id: string, through: number, ids: readonly number[]): {
     conversation: ConversationInfo;
     sourceToTarget: ReadonlyMap<number, number>;
+    /**
+     * When true, no summary was copied. Rebuild it from the child's history.
+     * If a mechanism uses transition() to hide an already summarized row under an excluded kind,
+     * call invalidateSummary() on the parent before forking.
+     */
     rebuild: boolean;
   };
 }
