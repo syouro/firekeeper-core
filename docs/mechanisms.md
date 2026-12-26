@@ -841,9 +841,13 @@ conditions in the write transaction.
 
 - `onceKey` is unique across the entire store. Reuse returns
   `{ dropped: "duplicate" }`.
-- `guard: "since-wake"` checks for a newer user row anywhere in the store
-  since dispatch or post. `guard: { userSpokeSince: at }` checks the target
-  conversation for a user row strictly after the supplied timestamp.
+- `guard: "since-wake"` checks the entire store. Use
+  `guard: { since: "wake", scope: "conversation" }` to check only the target.
+  Both capture the latest user-authored row ID before queueing and compare
+  it again on insertion. This includes registered user kinds and detects two
+  rows in the same millisecond. Direct posts start checking at `post()`.
+- `guard: { userSpokeSince: at }` checks the target conversation for a user
+  row strictly after the supplied timestamp. `"none"` disables the guard.
 - A failed guard returns `{ dropped: "stale" }`. Neither kind of drop
   invokes the callback. A successful write returns `{ messageId }` in the
   delivery receipt. External notification still depends on the host.

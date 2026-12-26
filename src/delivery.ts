@@ -4,7 +4,8 @@ import type { ModelSignatures } from "./types.js";
 import type { Timeline } from "./timeline.js";
 
 // since-wake 的快照只在 dispatch 那一刻取：排在前面的 inline 回合正是「用户回来了」。
-export type GuardCheck = undefined | { since: "wake"; latest: number } | { since: "time"; at: number };
+export type GuardCheck = undefined | { since: "wake"; scope: "store" | "conversation"; latest: number }
+  | { since: "time"; at: number };
 
 export interface DeliveryDeps {
   store: AgentStore;
@@ -14,9 +15,16 @@ export interface DeliveryDeps {
 
 function checkGuard(guard: unknown): DeliverGuard | undefined {
   if (guard === undefined || guard === "none" || guard === "since-wake") return guard;
+  if (typeof guard === "object" && guard !== null && ("since" in guard || "scope" in guard)) {
+    if ("since" in guard && guard.since === "wake" && "scope" in guard && guard.scope === "conversation"
+      && Object.hasOwn(guard, "scope") && Object.hasOwn(guard, "since") && Reflect.ownKeys(guard).length === 2) {
+      return { since: "wake", scope: "conversation" };
+    }
+    throw new Error('Wake guard must contain exactly { since: "wake", scope: "conversation" }');
+  }
   if (typeof guard === "object" && guard !== null && "userSpokeSince" in guard
     && typeof guard.userSpokeSince === "number" && Number.isFinite(guard.userSpokeSince)) return { userSpokeSince: guard.userSpokeSince };
-  throw new Error("guard must be none, since-wake or an object with a finite userSpokeSince value");
+  throw new Error("Invalid guard. Use none, since-wake, a conversation wake guard or a finite userSpokeSince value");
 }
 
 function checkOnceKey(onceKey: unknown): void {
@@ -40,20 +48,27 @@ export function checkReply(reply: unknown): Reply {
 }
 
 // dispatch 时同步调；信封不合法时不取，交给回合入口报错。
-export function snapshotGuard(deps: DeliveryDeps, guard: unknown): GuardCheck {
+export function snapshotGuard(deps: DeliveryDeps, conversation: string, guard: unknown): GuardCheck {
   let checked: DeliverGuard | undefined;
   try { checked = checkGuard(guard); } catch { return undefined; }
-  if (checked === "since-wake") return { since: "wake", latest: deps.store.latestMessage({ kinds: deps.timeline.userKinds() })?.id ?? 0 };
-  if (typeof checked === "object") return { since: "time", at: checked.userSpokeSince };
+  if (typeof checked === "object" && "userSpokeSince" in checked) return { since: "time", at: checked.userSpokeSince };
+  if (checked === "since-wake" || typeof checked === "object") {
+    const scope = checked === "since-wake" ? "store" : checked.scope;
+    return { since: "wake", scope, latest: latestUserId(deps, conversation, scope) };
+  }
   return undefined;
+}
+
+function latestUserId(deps: DeliveryDeps, conversation: string, scope: "store" | "conversation"): number {
+  const kinds = deps.timeline.userKinds();
+  return deps.store.latestMessage(scope === "store" ? { kinds } : { conversation, kinds })?.id ?? 0;
 }
 
 function stale(deps: DeliveryDeps, conversation: string, check: GuardCheck): boolean {
   if (!check) return false;
-  const kinds = deps.timeline.userKinds();
   // 按 id 比：同一毫秒的两行时间相同，id 不会。
-  if (check.since === "wake") return (deps.store.latestMessage({ kinds })?.id ?? 0) > check.latest;
-  const latest = deps.store.latestMessage({ conversation, kinds });
+  if (check.since === "wake") return latestUserId(deps, conversation, check.scope) > check.latest;
+  const latest = deps.store.latestMessage({ conversation, kinds: deps.timeline.userKinds() });
   return latest !== undefined && latest.createdAt > check.at;
 }
 

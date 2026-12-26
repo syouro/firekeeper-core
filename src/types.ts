@@ -1475,6 +1475,8 @@ export type DeliverGuard =
   | "none"
   /** Compare the latest user row across the store with the row at dispatch. */
   | "since-wake"
+  /** Compare user row IDs within the target conversation from dispatch or post through insertion. */
+  | { since: "wake"; scope: "conversation" }
   /** Check this conversation for user input after the supplied time. */
   | { userSpokeSince: number };
 

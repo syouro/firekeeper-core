@@ -967,8 +967,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
       post(item) {
         return lifecycle.operation(() => {
           // 不跑回合钩子、不推进槽。guard 在排队前取，投递观察者按出队时的开关选择。
+          item = { ...item };
           checkPost(item);
-          const check = snapshotGuard(deliveryDeps, item.guard);
+          const check = snapshotGuard(deliveryDeps, item.conversation, item.guard);
           return enqueue(item.conversation, async () => {
             const observers = allHooks.onDelivered.length
               ? liveHooks(allHooks, switches.live().mechanism).onDelivered : [];
@@ -1034,7 +1035,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
         const diagnosticRef = { eventId: event.id, conversation: event.conversation };
         const reply: unknown = event.reply;
         const check = typeof reply === "object" && reply !== null && "to" in reply && (reply.to === "deliver" || reply.to === "record") && "guard" in reply
-          ? snapshotGuard(deliveryDeps, reply.guard) : undefined;
+          ? snapshotGuard(deliveryDeps, event.conversation, reply.guard) : undefined;
         let finish: (() => void) | undefined;
         const complete = async (started: number): Promise<TurnOutcome> => {
           const state: TurnState = { all: [], start: 0 };

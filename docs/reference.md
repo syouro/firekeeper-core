@@ -366,6 +366,11 @@ The host runs first, then enabled mechanisms in mount order. Model observers
 budget counters synchronously. Only the host gets the raw model error.
 `deliver` and `delivery.post` await `onDelivered` after a successful write.
 
+For `deliver`, `record` and `delivery.post`, use
+`guard: { since: "wake", scope: "conversation" }` to drop the write when
+the target conversation gains a user row after dispatch or post. A message
+in another chat still cancels a store-wide `guard: "since-wake"` delivery.
+
 - `usage: null` and absent cache counts mean unknown. Custom ports can call
   `request.reportUsage?.(usage, modelName)` with cumulative counts. The latest
   known counts from this callback or metadata win.

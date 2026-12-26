@@ -333,6 +333,9 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 `onModelAttempt` 和 `onModelError` 同步触发，核不等待返回的 Promise，预算计数应在同步段更新。
 只有宿主能收到模型原始异常。`deliver` 和 `delivery.post` 写入成功后会依次等待 `onDelivered`。
 
+`deliver`、`record` 和 `delivery.post` 可以用 `guard: { since: "wake", scope: "conversation" }`。
+从发起调用到写入之间，只有目标会话新增用户行才会取消写入。`guard: "since-wake"` 仍检查整个库。
+
 - `usage: null` 表示用量未知，缺少缓存命中数也表示未知。自定义端口可以用
   `request.reportUsage?.(usage, modelName)` 上报累计值，以此回调或元数据中最后收到的有效值为准。
 - OpenAI 适配器遇到输出截断时，`onModelError` 收到的 `info.details.code` 为
