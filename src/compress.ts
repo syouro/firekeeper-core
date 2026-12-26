@@ -5,7 +5,7 @@ import { ModelRequestError } from "./model-error.js";
 import type { ModelRequests } from "./model-requests.js";
 import type { Slots } from "./slots.js";
 import type { CompressRow, Timeline } from "./timeline.js";
-import type { OffloadConfig } from "./types.js";
+import type { OffloadConfig, SummaryLifecycle } from "./types.js";
 import type { AgentPlugs } from "./types.js";
 import type { AgentStore, Clock, CompressConfig, CompressContext, CompressNowResult, CompressSettings, ConversationSummary, HookErrorInfo, Message, ModelUsage, PromptResolver, TurnChunk } from "./types.js";
 
@@ -107,6 +107,7 @@ export function pickUpto(rows: CompressRow[], keep: number): number | undefined 
 }
 
 export interface CompressRun {
+  rebuild?: true;
   auxiliary(models: ModelRequests): CompressContext["run"];
   committed(): void;
   eventId: string;
@@ -126,6 +127,7 @@ interface ActiveCompressRun extends Omit<CompressRun, "auxiliary"> {
 }
 
 export interface CompressorDeps {
+  summaryLifecycles: readonly SummaryLifecycle[];
   warn: Warn;
   currentOffload(): Required<OffloadConfig> | undefined;
   store: AgentStore;
@@ -140,6 +142,18 @@ export interface CompressorDeps {
   onError?: (info: HookErrorInfo) => void;
 }
 
+function checkVersion(stored: ConversationSummary | undefined, expected: ConversationSummary | undefined) {
+  if (stored?.upto !== expected?.upto || stored?.content !== expected?.content || stored?.updatedAt !== expected?.updatedAt) {
+    throw new Error("Cannot overwrite a summary whose version has changed");
+  }
+}
+
+function requireVoid(result: unknown, hook: string) {
+  if (result === undefined) return;
+  if (result instanceof Promise) void result.catch(() => {});
+  throw new Error(`${hook} must return void synchronously`);
+}
+
 // 本回合内部流程：在同会话队列里做完，不重新 dispatch。
 export class Compressor {
   // 自动压缩连续出错后先跳过几个回合：失败不清用量，不退避就会每个回合开头都重发一次摘要请求。
@@ -149,6 +163,23 @@ export class Compressor {
   private readonly baselines = new Map<string, { threshold: number; input?: number; latest?: number }>();
 
   constructor(private readonly deps: CompressorDeps) {}
+
+  canRebuildFromStoredRows(conversation: string): boolean {
+    return this.deps.store.hasConversation(conversation)
+      && this.plan(conversation, this.deps.settings.current(), true).ok;
+  }
+
+  private plan(conversation: string, settings: CompressSettings, rebuild?: true) {
+    const original = this.deps.store.loadSummary(conversation);
+    // forkView stores only the visible suffix. Its inherited recap has no local source rows.
+    if (rebuild && original?.upto === 0) return { ok: false, reason: "not-rebuildable" } as const;
+    const rows = this.deps.timeline.compressRows(conversation, rebuild ? undefined : original?.upto, this.deps.currentOffload());
+    const upto = pickUpto(rows, settings.keepRecentTurns);
+    if (upto === undefined) return { ok: false, reason: "nothing-to-compress" } as const;
+    const slice = rows.filter(row => row.entry.id < upto && !row.excluded);
+    if (rebuild && !slice.length) return { ok: false, reason: "nothing-to-compress" } as const;
+    return { ok: true, original, slice, upto } as const;
+  }
 
   forget(conversation: string): void {
     this.backoff.delete(conversation);
@@ -172,7 +203,7 @@ export class Compressor {
   async maybe(run: CompressRun, manual = false): Promise<CompressNowResult> {
     const settings = this.deps.settings.current();
     const baseline = this.baselines.get(run.conversation);
-    if (baseline && baseline.threshold !== settings.thresholdTokens) this.baselines.delete(run.conversation);
+    if (!run.rebuild && baseline && baseline.threshold !== settings.thresholdTokens) this.baselines.delete(run.conversation);
     else if (!manual && baseline) {
       const { input, latest, threshold } = baseline;
       // The last request may include large tool receipts that disappear on the next turn.
@@ -186,10 +217,8 @@ export class Compressor {
       waiting.skip--;
       return { ok: false, reason: "failed" };
     }
-    const previous = this.deps.store.loadSummary(run.conversation);
-    const rows = this.deps.timeline.compressRows(run.conversation, previous?.upto, this.deps.currentOffload());
-    const upto = pickUpto(rows, settings.keepRecentTurns);
-    if (upto === undefined) return { ok: false, reason: "nothing-to-compress" };
+    const plan = this.plan(run.conversation, settings, run.rebuild);
+    if (!plan.ok) return plan;
     const finish = this.deps.beginOperation?.({ kind: "compress" });
     let ok = false;
     let errored = false;
@@ -208,7 +237,7 @@ export class Compressor {
       });
       const models = this.deps.models.forTurn(port);
       const active = { ...run, committed, models, auxiliary: run.auxiliary(models) };
-      await this.compress(active, settings, rows, upto, previous, () => { errored = true; });
+      await this.compress(active, settings, plan.slice, plan.upto, plan.original, () => { errored = true; });
       // 钩子主动取消不是出错，不退避；手动触发的失败也不影响自动节奏。
       if (!ok && errored && !manual) {
         const failures = (waiting?.failures ?? 0) + 1;
@@ -243,12 +272,13 @@ export class Compressor {
   }
 
   private async compress(
-    run: ActiveCompressRun, settings: CompressSettings, rows: CompressRow[], upto: number,
-    previous: ConversationSummary | undefined, onFailure: () => void,
+    run: ActiveCompressRun, settings: CompressSettings, slice: CompressRow[], upto: number,
+    original: ConversationSummary | undefined, onFailure: () => void,
   ): Promise<boolean> {
     const { store, prompts, clock, onError } = this.deps;
     const { conversation, signal, hooks } = run;
-    const slice = rows.filter(row => row.entry.id < upto && !row.excluded);
+    const previous = run.rebuild ? undefined : original;
+    const mode = run.rebuild ? { rebuild: true as const } : {};
     // 中止不是压缩的错：交给回合，按取消处理。
     const fail = (hook: string, error: unknown): false => {
       signal?.throwIfAborted();
@@ -257,6 +287,7 @@ export class Compressor {
       return false;
     };
     const base = {
+      ...mode,
       settings: Object.freeze({ ...settings }),
       conversation, ...(previous ? { previous } : {}), slice: slice.map(row => row.entry), upto, prompts, clock,
       material: slice.map(row => ({ entry: row.entry, speaker: row.speaker, content: row.content })),
@@ -306,8 +337,24 @@ export class Compressor {
     let current = "compress";
     try {
       store.sql.transaction(() => {
+        if (run.rebuild) {
+          checkVersion(store.loadSummary(conversation), original);
+          current = "summaryLifecycle.invalidate";
+          for (const lifecycle of this.deps.summaryLifecycles) {
+            signal?.throwIfAborted();
+            requireVoid(lifecycle.invalidate?.(conversation, false), current);
+          }
+          current = "compress";
+        }
+        signal?.throwIfAborted();
         store.saveSummary(conversation, summary);
-        for (const item of commits) { current = item.id; item.run(); }
+        for (const item of commits) {
+          current = item.id;
+          signal?.throwIfAborted();
+          const result = item.run();
+          if (run.rebuild) requireVoid(result, item.id);
+        }
+        signal?.throwIfAborted();
       });
     } catch (error) { return fail(current, error); }
     run.committed();
@@ -317,17 +364,17 @@ export class Compressor {
       signal?.throwIfAborted();
       const calls = this.calls(run);
       try {
-        await hook.run({ conversation, summary: structuredClone(latest), ...(previous ? { previous: structuredClone(previous) } : {}), signal,
+        await hook.run({ ...mode, conversation, summary: structuredClone(latest), ...(previous ? { previous: structuredClone(previous) } : {}), signal,
           complete: calls.complete, run: calls.run,
           ...(owner === main?.owner ? { replaceSummary: (next: { content: string; commit?: () => void }) => {
             calls.assert();
             if (!next || typeof next.content !== "string" || !next.content.trim() || (next.commit !== undefined && typeof next.commit !== "function")) throw new Error("Invalid summary replacement");
             const replacement = { upto, content: next.content, updatedAt: clock.now() };
             store.sql.transaction(() => {
-              const stored = store.loadSummary(conversation);
-              if (!stored || stored.upto !== latest.upto || stored.content !== latest.content || stored.updatedAt !== latest.updatedAt) throw new Error("Cannot overwrite a summary whose version has changed");
+              checkVersion(store.loadSummary(conversation), latest);
               store.saveSummary(conversation, replacement);
-              next.commit?.();
+              const result = next.commit?.();
+              if (run.rebuild) requireVoid(result, hook.id);
             });
             latest = replacement;
             this.deps.slots.invalidate(conversation);

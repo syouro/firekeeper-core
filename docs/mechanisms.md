@@ -881,6 +881,21 @@ transaction, in one call or several. The kernel checks at transaction end
 and rolls back newly split rounds, reporting the offending row IDs. An
 existing split in legacy history permits unrelated deletions.
 
+### Summary rebuilds
+
+On `compress.now(id, { rebuild: true })` all participating `onCompress`
+hooks receive `rebuild: true` and no `previous`. Prepare fresh data in the
+before and main hooks. Return synchronous `commit()` callbacks for writes.
+The old summary stays readable until the replacement is ready.
+
+The transaction checks the old version, calls each registered
+`summaryLifecycle.invalidate(id, false)` once, archives the old summary,
+saves the new one and runs before and main commits in order. These callbacks
+must return `undefined` synchronously. A throw or invalid return rolls back
+same-store writes. External effects cannot be rolled back. Observers run
+afterward. Only the main hook's owner may use `replaceSummary` and this
+replacement does not repeat lifecycle invalidation.
+
 ### Forks and mechanism state
 
 A fork copies the active summary, visible rows from its cutoff onward,

@@ -976,17 +976,20 @@ export interface SummaryReader { get(conversation: string): Readonly<Conversatio
 /** Synchronous callbacks for copying or invalidating summary-related mechanism data. */
 export interface SummaryLifecycle {
   fork?(ctx: { from: string; to: string; source: Readonly<ConversationSummary>; target: Readonly<ConversationSummary> }): void;
+  /** Also called with revisions=false inside a rebuild transaction before installing new state. */
   invalidate?(conversation: string, revisions: boolean): void;
 }
 /** Cancellation and progress callbacks for manual compression. */
 export interface CompressNowOptions {
+  /** Recompute from stored rows and replace the active summary only on commit. */
+  rebuild?: true;
   signal?: AbortSignal;
   onProgress?: (phase: "start" | "end", ok?: boolean) => void;
 }
 /** Whether manual compression committed a summary and why it may have stopped. */
 export interface CompressNowResult {
   ok: boolean;
-  reason?: "not-configured" | "nothing-to-compress" | "failed";
+  reason?: "not-configured" | "nothing-to-compress" | "not-rebuildable" | "failed";
   usage?: ModelUsage;
 }
 
@@ -1000,6 +1003,8 @@ export interface ConversationSummary {
 
 /** Inputs and model operations available to a compression hook. */
 export interface CompressContext {
+  /** A fresh summary from stored rows. The previous summary is omitted. */
+  rebuild?: true;
   settings: Readonly<CompressSettings>;
   run(request: AuxiliaryRequest): Promise<AuxiliaryResult>;
   /** Aligned with slice. Content reflects reading and offload rules while entries keep the original text. */
@@ -1018,6 +1023,8 @@ export interface CompressContext {
 
 /** State available to observers after a summary commits. */
 export interface CompressObserveContext {
+  /** A fresh summary committed from stored rows. The previous summary is omitted. */
+  rebuild?: true;
   conversation: string;
   summary: ConversationSummary;
   previous?: ConversationSummary;
@@ -1662,6 +1669,8 @@ export interface Agent {
    */
   readonly compress: {
     summary(conversation: string): Readonly<ConversationSummary> | undefined;
+    /** Check current rebuild eligibility. Does not guarantee complete history. Queued rebuilds recheck. */
+    canRebuildFromStoredRows(conversation: string): boolean;
     executions(conversation: string, options?: { limit?: number; before?: number }): AuxiliaryExecution[];
     now(conversation: string, options?: CompressNowOptions): Promise<CompressNowResult>;
     settings(): CompressSettings | undefined;

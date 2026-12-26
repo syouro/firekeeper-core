@@ -443,3 +443,23 @@ is the larger of 5% of `maxSummaryChars` and one third of the previous summary
 length, both rounded up. The default limit is 4,000, so the first minimum is
 200. Longer text is sliced at the limit and an ellipsis is appended. Lengths
 use JavaScript string units.
+
+### Rebuilding a summary
+
+After a selective `editHistory` fork returns `rebuild: true`, the child
+has no recap. Use `await agent.compress.now(child, { rebuild: true })` to
+generate one. On an existing conversation this also replaces a stale recap
+atomically. It reads from the first stored row, applies the usual retention,
+visibility, anchor and offload rules, and omits the previous summary.
+
+`agent.compress.canRebuildFromStoredRows(id)` checks current eligibility.
+The queued operation checks again. Missing conversations and disabled
+compression give a false preview. No cutoff or an empty slice returns
+`nothing-to-compress` without running hooks or changing the summary.
+An inherited view-fork summary with `upto: 0` returns `not-rebuildable`
+because the source rows stayed in the parent. After later merges or hard
+deletes, eligibility alone cannot establish that all source rows survive.
+
+Before commit, failure or cancellation leaves the old summary intact.
+After commit, even an observer abort leaves the new summary in place.
+Read `agent.compress.summary(id)` if the operation rejects during observation.

@@ -220,7 +220,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
   });
   const settings = compressDefaults ? new CompressSettingsStore(plugs.store, plugs.clock, compressDefaults) : undefined;
   const compressor = settings ? new Compressor({
-    currentOffload, warn,
+    currentOffload, warn, summaryLifecycles: assembly.summaryLifecycles,
     store: plugs.store, timeline, slots, prompts, clock: plugs.clock, models, settings, onError: plugs.onHookError,
     selectModel: plugs.selectCompressionModel, beginOperation: plugs.beginOperation,
   }) : undefined;
@@ -885,12 +885,17 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
     },
     compress: {
       summary: summaryReader.get,
+      canRebuildFromStoredRows(conversation) {
+        return compressor?.canRebuildFromStoredRows(conversation) ?? false;
+      },
       executions(conversation, options = {}) {
         const { limit = 50, before } = options;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 || (before !== undefined && (!Number.isSafeInteger(before) || before < 1))) throw new Error("Invalid execution log pagination options");
         return structuredClone(plugs.store.listAuxiliaryExecutions(conversation, { limit, ...(before !== undefined ? { before } : {}) }));
       },
       async now(conversation, options = {}) {
+        const { rebuild } = options;
+        if (rebuild !== undefined && rebuild !== true) throw new TypeError("compress.now rebuild must be true when supplied");
         const managed = lifecycle.turn(options.signal);
         try {
           return await enqueue(conversation, async () => {
@@ -903,7 +908,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
             const event: TurnEvent = { id: randomUUID(), by: "system", source: "compress", turnKind: "compress", conversation, input: { text: "" }, reply: { to: "caller" }, signal: managed.signal };
             let usage: ModelUsage | undefined;
             const addUsage = (next: ModelUsage) => { usage = addModelUsage(usage, next); };
-            const result = await compressor.maybe({ eventId: event.id, conversation, signal: managed.signal, hooks, addUsage,
+            const result = await compressor.maybe({ eventId: event.id, conversation, signal: managed.signal, hooks, addUsage, rebuild,
               auxiliary: requests => auxiliary(event, hooks, live.mechanism, addUsage, requests, imagePolicy),
               committed: () => usages.set(conversation, undefined),
               push: chunk => {
