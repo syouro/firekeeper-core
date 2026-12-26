@@ -317,19 +317,27 @@ export class Timeline {
   }
 
   // Resolve against the original window before a selective fork can remove an anchor.
-  forkRows(conversation: string, from?: number, selected?: ReadonlySet<number>, through?: number): StoredRow[] {
-    const rows = selected ? this.store.listMessages(conversation, { before: through === undefined ? undefined : through + 1 }) : this.modelRows(conversation, from);
+  forkRows(conversation: string, upto?: number, selection?: { ids: ReadonlySet<number>; through: number }) {
+    const rows = selection ? this.store.listMessages(conversation, { before: selection.through + 1 })
+      : this.modelRows(conversation, upto);
     const byId = new Map(rows.map(row => [row.id, row]));
     const copies: StoredRow[] = [];
+    let hasUncopiedSummarized = false;
     for (const { item, anchorId, canonicalEvent } of this.resolveAnchors(rows.map(entry))) {
-      if (selected && (!selected.has(item.id) || (anchorId !== undefined && !selected.has(anchorId)))) continue;
+      if (selection && (!selection.ids.has(item.id) || (anchorId !== undefined && !selection.ids.has(anchorId)))) {
+        // Match the compression slice, including attached rows even if their renderer is unloaded.
+        if (upto !== undefined && item.id < upto && this.reading(item.kind).model.as !== "exclude") {
+          hasUncopiedSummarized = true;
+        }
+        continue;
+      }
       // Forks have no accepted-input records. Preserve the verified link on the child copy.
       const row = byId.get(item.id)!;
       copies.push(canonicalEvent !== undefined && row.origin
         ? { ...row, origin: { ...row.origin, event: canonicalEvent } }
         : row);
     }
-    return copies;
+    return { rows: copies, hasUncopiedSummarized };
   }
 
   // 从末尾分页往回找：长会话的行里可能存着原图，不能为找最近一条把整个会话读出来。

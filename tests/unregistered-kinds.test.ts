@@ -19,6 +19,39 @@ const notes = defineMechanism({
   }),
 });
 
+it.each(["keep", "exclude", "error"] as const)("checks omitted summary rows under the %s policy only through the fork anchor", async policy => {
+  const { agent, store } = historyFixture({ unregisteredMessageKind: policy });
+  const [first, unknown, last] = store.insertMessages("c", [
+    row("first"), row("legacy", "x", "old.kind"), row("last"),
+  ], 0);
+  store.saveSummary("c", { upto: last, content: "summary", updatedAt: 1 });
+  const result = agent.editHistory("c", edit => edit.fork("child", last, [first, last]));
+  if (policy === "error") {
+    await expect(result).rejects.toThrow("old.kind");
+    expect(agent.conversations.get("child")).toBeUndefined();
+    store.saveSummary("c", { upto: unknown, content: "first", updatedAt: 2 });
+    expect(await agent.editHistory("c", edit => edit.fork("early", first, [first])))
+      .toMatchObject({ ok: true, value: { rebuild: false } });
+    return;
+  }
+  expect(await result).toMatchObject({ ok: true, value: { rebuild: policy === "keep" } });
+  expect(agent.compress.summary("child")?.content).toBe(policy === "keep" ? undefined : "summary");
+});
+
+it("checks saved append and exclude readings when forking without their mechanisms", async () => {
+  const { agent: initial, store } = historyFixture({ mechanisms: [refs, notes] });
+  const [a, ref, , last] = store.insertMessages("c", [
+    row("A", "a"), row("attached", "a", "refs.item"), row("hidden", "h", "notes.hidden"), row("last"),
+  ], 0);
+  store.saveSummary("c", { upto: last, content: "A and attached", updatedAt: 1 });
+  await initial.close();
+  const { agent } = historyFixture({ mechanisms: [], unregisteredMessageKind: "error" }, { store });
+  expect(await agent.editHistory("c", edit => edit.fork("omit", last, [a, last])))
+    .toMatchObject({ ok: true, value: { rebuild: true } });
+  expect(await agent.editHistory("c", edit => edit.fork("copy", last, [a, ref, last])))
+    .toMatchObject({ ok: true, value: { rebuild: false } });
+});
+
 it("uses saved readings after a physical reopen for anchors, projection, forks and compression", async () => {
   const dir = mkdtempSync(join(tmpdir(), "core-kinds-"));
   const path = join(dir, "test.db");

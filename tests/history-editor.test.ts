@@ -1,5 +1,82 @@
-import { expect, it } from "vitest";
-import { historyFixture, row } from "./history-fixture.js";
+import { expect, it, vi } from "vitest";
+import { defineMechanism } from "../src/index.js";
+import { historyFixture, refs, row } from "./history-fixture.js";
+
+function forkFixture() {
+  const fork = vi.fn();
+  const invalidate = vi.fn();
+  const notes = defineMechanism({ id: "notes", mount: () => ({
+    summaryLifecycle: { fork, invalidate },
+    messageKinds: [{ id: "notes.hidden", role: "user", author: "system", model: { as: "exclude" } }],
+  }) });
+  const { agent, store } = historyFixture({ mechanisms: [notes, refs] });
+  const [first, anchor, ref, hidden, orphan, cutoff, last] = store.insertMessages("c", [
+    row("first", "a"), row("secret", "b"), row("attached", "b", "refs.item"),
+    row("hidden", "h", "notes.hidden"), row("orphan", "a", "refs.item"), row("visible"), row("last"),
+  ], 0);
+  const summary = { upto: cutoff, content: "first, secret and attached", updatedAt: 1 };
+  store.saveSummary("c", summary);
+  return { agent, store, fork, invalidate, summary, first, anchor, ref, hidden, orphan, cutoff, last };
+}
+
+it("withholds the summary and its mechanism state when summarized rows or attachments are missing", async () => {
+  const { agent, fork, invalidate, summary, first, anchor, ref, last } = forkFixture();
+  const result = await agent.editHistory("c", edit => [
+    edit.fork("omit-first", last, [anchor, ref, last]),
+    edit.fork("omit-anchor", last, [first, ref, last]),
+    edit.fork("omit-ref", last, [first, anchor, last]),
+  ]);
+  if (!result.ok) throw new Error("Expected idle conversation");
+  for (const child of result.value) {
+    expect(child.rebuild).toBe(true);
+    expect(agent.compress.summary(child.conversation.id)).toBeUndefined();
+  }
+  expect([...result.value[1].sourceToTarget.keys()]).toEqual([first, last]);
+  expect(agent.compress.summary("c")).toEqual(summary);
+  expect(fork).not.toHaveBeenCalled();
+  expect(invalidate).not.toHaveBeenCalled();
+});
+
+it("remaps a safe summary past omitted excluded, orphan and unsummarized rows", async () => {
+  const { agent, fork, invalidate, summary, first, anchor, ref, orphan, last } = forkFixture();
+  const result = await agent.editHistory("c", edit => edit.fork("child", last, [first, anchor, ref, orphan, last]));
+  if (!result.ok) throw new Error("Expected idle conversation");
+  expect(result.value.rebuild).toBe(false);
+  expect([...result.value.sourceToTarget.keys()]).toEqual([first, anchor, ref, last]);
+  const target = { ...summary, upto: result.value.sourceToTarget.get(last) };
+  expect(agent.compress.summary("child")).toEqual(target);
+  expect(fork).toHaveBeenCalledExactlyOnceWith({ from: "c", to: "child", source: summary, target });
+  expect(invalidate).not.toHaveBeenCalled();
+});
+
+it("preserves cutoff equality but rebuilds past the anchor even if the covered tail was deleted", async () => {
+  const { agent, store, fork, first, anchor, ref, hidden, cutoff, last, summary } = forkFixture();
+  store.saveSummary("c", { ...summary, upto: last, content: "includes deleted tail" });
+  store.deleteMessages("c", [cutoff]);
+  const ids = [first, anchor, ref, hidden];
+  expect(await agent.editHistory("c", edit => edit.fork("overrun", hidden, ids)))
+    .toMatchObject({ ok: true, value: { rebuild: true } });
+  expect(agent.compress.summary("overrun")).toBeUndefined();
+  store.saveSummary("c", { ...summary, upto: hidden + 1 });
+  const result = await agent.editHistory("c", edit => edit.fork("equal", hidden, ids));
+  if (!result.ok) throw new Error("Expected idle conversation");
+  expect(result.value.rebuild).toBe(false);
+  expect(agent.compress.summary("equal")?.upto).toBe(result.value.sourceToTarget.get(hidden)! + 1);
+  expect(fork).toHaveBeenCalledTimes(1);
+});
+
+it("rolls back the entire edit if copying a safe summary fails", async () => {
+  const { agent, fork, summary, first, anchor, ref, last } = forkFixture();
+  fork.mockImplementation(() => { throw new Error("copy failed"); });
+  await expect(agent.editHistory("c", edit => {
+    edit.fork("unsafe", last, [last]);
+    edit.fork("safe", last, [first, anchor, ref, last]);
+  })).rejects.toThrow("copy failed");
+  expect(fork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: "safe" }));
+  expect(agent.conversations.get("unsafe")).toBeUndefined();
+  expect(agent.conversations.get("safe")).toBeUndefined();
+  expect(agent.compress.summary("c")).toEqual(summary);
+});
 
 it("cascades accepted, handwritten and legacy context without deleting the next input", async () => {
   const { agent, send, store } = historyFixture();

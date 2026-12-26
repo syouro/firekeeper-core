@@ -6,8 +6,8 @@ function forkPrefix(
   deps: ForkDeps, from: string, id: string, through: number, ids: readonly number[],
 ): ReturnType<ConversationHistoryEditor["fork"]> {
   const { store, clock, summaryLifecycles } = deps;
-  const selected = new Set(ids);
-  const rows = deps.timeline.forkRows(from, undefined, selected, through);
+  const summary = store.loadSummary(from);
+  const { rows, hasUncopiedSummarized } = deps.timeline.forkRows(from, summary?.upto, { ids: new Set(ids), through });
   if (!rows.some(row => row.id === through)) throw new Error("The fork anchor is outside the selected history");
   const target = newConversationId(store, id);
   const now = clock.now();
@@ -16,9 +16,8 @@ function forkPrefix(
   const newIds = store.insertMessages(target, rows.map(({ kind, payload, origin, createdAt }) =>
     ({ kind, payload, origin, createdAt })), now);
   const sourceToTarget = new Map(rows.map((row, index) => [row.id, newIds[index]]));
-  const summary = store.loadSummary(from);
   // 已覆盖的后续消息可能已真删，切点越过锚点时仍须重建新分支摘要。
-  const rebuild = summary !== undefined && summary.upto > through + 1;
+  const rebuild = summary !== undefined && (summary.upto > through + 1 || hasUncopiedSummarized);
   if (summary && !rebuild) {
     const firstVisible = rows.findIndex(row => row.id >= summary.upto);
     const upto = firstVisible < 0 ? newIds[newIds.length - 1] + 1 : newIds[firstVisible];
