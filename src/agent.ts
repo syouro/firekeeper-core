@@ -520,7 +520,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
           messages: [
             ...(state.accepted ? [] : [input]), ...previews.merge(tail), ...placeholders,
           ],
-          origin, affixes: { prefix, suffix }, seen: assembled.pending.seen,
+          origin, affixes: { prefix, suffix }, pending: assembled.pending,
         });
       },
     });

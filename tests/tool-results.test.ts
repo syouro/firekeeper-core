@@ -504,6 +504,32 @@ it.each([false, true])("drains a started tool when a gate exits early (throw=%s)
   expect(events).toEqual(["started", "finished", throws ? "failed" : "spoke"]);
 });
 
+it("does not restore invalidated seen values in a tool fork or the final inline commit", async () => {
+  const provide = vi.fn().mockReturnValueOnce("base").mockReturnValue("delta");
+  const feature = defineMechanism({ id: "context", mount: () => ({
+    slots: [{ id: "context.value", refresh: { mode: "baselineDelta" }, provide }],
+  }) });
+  const layout = { system: ["context.value"], prefix: ["context.value"] };
+  const s = setup([], {
+    manifest: { mechanisms: [feature], turnKinds: { chat: { layout } } },
+    batches: [[], [call("fork")]],
+    tool: { async execute(_, ctx) {
+      s.agent.context.invalidateSlots(["context.value"]);
+      ctx.fork({ id: "branch" });
+      return { content: "done" };
+    } },
+  });
+  await s.send({ id: "base" });
+  expect((await s.send({ id: "delta" })).outcome.kind).toBe("spoke");
+  for (const conversation of ["demo", "branch"]) {
+    expect(s.agent.timeline.list(conversation, { kinds: ["user"] }).at(-1)?.prefix).toBe("delta");
+    // A failed system read retries in prefix. A stale seen value would suppress that retry's text.
+    provide.mockImplementationOnce(() => { throw new Error("temporary"); });
+    await s.send({ conversation, id: "retry-read" });
+    expect(s.requests.at(-1)?.at(-1)?.content).toBe("delta\n\nhello");
+  }
+});
+
 it("rejects a stale fork during the next call while preserving the live call's position", async () => {
   let stale!: () => unknown;
   let failure: unknown;

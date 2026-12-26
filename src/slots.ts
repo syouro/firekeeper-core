@@ -31,6 +31,8 @@ export function affix(content: string, prefix?: string, suffix?: string): string
 }
 
 interface ConversationState {
+  // A token lives until this conversation's snapshot or baseline is invalidated.
+  tokens: Map<string, symbol>;
   // snapshot 与 baselineDelta 的基线。
   frozen: Map<string, string | undefined>;
   // baselineDelta：基线初始化的去重基准，之后只随已落库的增量推进。
@@ -43,6 +45,8 @@ interface ConversationState {
 // 回合落地之后才生效的变化（取舍 12）。
 export interface SlotPending {
   conversation: string;
+  state: ConversationState;
+  tokens: Map<string, symbol>;
   seen: Map<string, string | undefined>;
   cleared: { slot: string; version: number }[];
 }
@@ -242,28 +246,33 @@ export class Slots {
 
   // 压缩之后：快照与基线下次装配重取，基线的「上次看到的版本」跟着重设。
   invalidate(conversation: string): void {
-    this.states.get(conversation)?.frozen.clear();
+    const state = this.states.get(conversation);
+    if (!state) return;
+    state.tokens.clear();
+    state.frozen.clear();
+    state.seen.clear();
   }
 
   invalidateSlots(ids: readonly string[]): void {
     for (const state of this.states.values()) {
       for (const id of ids) {
+        state.tokens.delete(id);
         state.frozen.delete(id);
         state.seen.delete(id);
       }
     }
   }
 
-  // fork：拷快照、基线与「上次看到的版本」；seen 是回合中途分时本轮还没推进的增量。
+  // fork：拷快照、基线与「上次看到的版本」；pending 是回合中途分时本轮还没推进的增量。
   // 一次性内容是给父会话下一轮的，账本是父会话的，都不拷。父会话在本实例里没有状态就什么都不拷，分支自己重取。
-  fork(from: string, to: string, seen?: ReadonlyMap<string, string | undefined>): void {
+  fork(from: string, to: string, pending?: SlotPending): void {
     const source = this.states.get(from);
     if (!source) return;
     const target = this.state(to);
     for (const [id, value] of source.frozen) target.frozen.set(id, value);
     for (const [id, value] of source.seen) target.seen.set(id, value);
     if (source.day !== undefined) target.day = source.day;
-    if (seen) for (const [id, value] of seen) target.seen.set(id, value);
+    if (pending) this.applySeen(pending, target);
   }
 
   forget(conversation: string): void {
@@ -278,7 +287,7 @@ export class Slots {
   private state(conversation: string): ConversationState {
     let state = this.states.get(conversation);
     if (!state) {
-      state = { frozen: new Map(), seen: new Map(), posts: new Map() };
+      state = { tokens: new Map(), frozen: new Map(), seen: new Map(), posts: new Map() };
       this.states.set(conversation, state);
     }
     return state;
@@ -311,18 +320,10 @@ export class Slots {
     const layout = this.layouts.get(input.turnKind) ?? EMPTY;
     const state = this.state(input.conversation);
     // 第 8 天的事进窗之后，冻结快照里还没有它（Hearth 日历设计 §5）：跨天首次装配重取。
-    if (state.day !== input.day) { state.frozen.clear(); state.day = input.day; }
-    const pending: SlotPending = { conversation: input.conversation, seen: new Map(), cleared: [] };
+    if (state.day !== input.day) { this.invalidate(input.conversation); state.day = input.day; }
+    const pending: SlotPending = { conversation: input.conversation, state, tokens: new Map(), seen: new Map(), cleared: [] };
     // 多个区域共享同一次成功读取，避免基线与增量看到不同版本；失败仍让后续区域重试。
     const successfulResults = new Map<string, Extract<Provided, { ok: true }>>();
-    const provideForAssembly = async (id: string, gapMs?: number): Promise<Provided> => {
-      input.signal?.throwIfAborted();
-      const cached = successfulResults.get(id);
-      if (cached) return cached;
-      const result = await this.provide(id, input, gapMs);
-      if (result.ok) successfulResults.set(id, result);
-      return result;
-    };
     const rows: ContextLedgerRow[] = [];
     let group: string | undefined;
     const row = (slot: string, area: Area, result: ContextLedgerRow["result"], content?: string) => {
@@ -343,23 +344,30 @@ export class Slots {
       const mode = (this.slots.get(entry) as OwnedSlot).slot.refresh.mode;
       let content: string | undefined;
       if (mode === "snapshot" || mode === "baselineDelta") {
+        // Pin the same token across system and prefix, even on a frozen hit.
+        const token = state.tokens.get(entry) ?? Symbol();
+        state.tokens.set(entry, token);
+        pending.tokens.set(entry, token);
         if (state.frozen.has(entry)) {
           const frozen = state.frozen.get(entry);
           content = frozen === undefined ? row(entry, "system", "empty") : row(entry, "system", "included", frozen);
         } else {
-          const got = await provideForAssembly(entry);
+          const got = await this.provide(entry, input);
           content = fromProvided(entry, "system", got);
           // 出错不冻结；基线初始化去重，避免同一份内容再次进入 prefix。
-          if (got.ok) {
+          if (got.ok && this.current(pending, entry)) {
             state.frozen.set(entry, got.content);
-            if (mode === "baselineDelta") state.seen.set(entry, got.content);
+            if (mode === "baselineDelta") {
+              state.seen.set(entry, got.content);
+              successfulResults.set(entry, got);
+            }
           }
         }
       } else if (mode === "oneShot") {
         const post = state.posts.get(entry);
         if (post) { pending.cleared.push({ slot: entry, version: post.version }); content = row(entry, "system", "included", post.content); }
         else row(entry, "system", "notDue");
-      } else content = fromProvided(entry, "system", await provideForAssembly(entry));
+      } else content = fromProvided(entry, "system", await this.provide(entry, input));
       return content;
     };
 
@@ -368,7 +376,9 @@ export class Slots {
       const refresh = (this.slots.get(id) as OwnedSlot).slot.refresh;
       let content: string | undefined;
       if (refresh.mode === "baselineDelta") {
-        const got = await provideForAssembly(id);
+        if (!this.current(pending, id)) return row(id, area, "notDue");
+        const got = successfulResults.get(id) ?? await this.provide(id, input);
+        if (!this.current(pending, id)) return row(id, area, "notDue");
         if (!got.ok) return row(id, area, "error");
         if (got.content === state.seen.get(id)) return row(id, area, "unchanged");
         // 变成空不追加「已清空」：基线里的旧内容留到下次重建。
@@ -378,8 +388,8 @@ export class Slots {
         const [last] = input.store.listMessages(input.conversation, { limit: 1 });
         const gapMs = last ? input.clock.now() - last.createdAt : undefined;
         if (gapMs === undefined || gapMs < refresh.gapMs) return row(id, area, "notDue");
-        content = fromProvided(id, area, await provideForAssembly(id, gapMs));
-      } else content = fromProvided(id, area, await provideForAssembly(id));
+        content = fromProvided(id, area, await this.provide(id, input, gapMs));
+      } else content = fromProvided(id, area, await this.provide(id, input));
       return content;
     };
     const sources: ContextSource[] | undefined = input.captureSources ? [] : undefined;
@@ -455,7 +465,7 @@ export class Slots {
     // 切点指向下一段的开头；前面或后面没有内容的不交。
     const cacheBreaks = [...new Set(breaks.filter(count => count > 0 && count < parts.length))]
       .map(count => parts.slice(0, count).reduce((sum, part) => sum + part.length + 2, 0));
-    this.ledgers.set(input.conversation, {
+    if (this.states.get(input.conversation) === state) this.ledgers.set(input.conversation, {
       at: input.clock.now(), event: input.view.id, turnKind: input.turnKind, rows,
       systemChars: system?.length ?? 0, messages: input.historyLength + 1,
     });
@@ -465,14 +475,26 @@ export class Slots {
 
   // 本轮已经落进时间线之后调。
   commit(pending: SlotPending): void {
-    const state = this.state(pending.conversation);
+    const state = this.states.get(pending.conversation);
+    if (state !== pending.state) return;
     this.commitSeen(pending);
     // 装配之后机制又 post 了新的，新的留着。
     for (const { slot, version } of pending.cleared) if (state.posts.get(slot)?.version === version) state.posts.delete(slot);
   }
 
   commitSeen(pending: SlotPending): void {
-    const state = this.state(pending.conversation);
-    for (const [id, value] of pending.seen) state.seen.set(id, value);
+    this.applySeen(pending, pending.state);
+  }
+
+  private current(pending: SlotPending, id: string): boolean {
+    const token = pending.tokens.get(id);
+    return token !== undefined && this.states.get(pending.conversation) === pending.state
+      && pending.state.tokens.get(id) === token;
+  }
+
+  private applySeen(pending: SlotPending, target: ConversationState): void {
+    for (const [id, value] of pending.seen) {
+      if (this.current(pending, id)) target.seen.set(id, value);
+    }
   }
 }

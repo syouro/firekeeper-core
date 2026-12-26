@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Slots } from "./slots.js";
+import type { SlotPending, Slots } from "./slots.js";
 import type { ConversationUsages } from "./conversation-usage.js";
 import { turnRows, type Timeline } from "./timeline.js";
 import type { AgentStore, Clock, ConversationInfo, ConversationRow, Message, MessageOrigin, SummaryLifecycle } from "./types.js";
@@ -34,7 +34,7 @@ export interface TurnInFlight {
   messages: Message[];
   origin: MessageOrigin;
   affixes: { prefix?: string; suffix?: string };
-  seen: ReadonlyMap<string, string | undefined>;
+  pending: SlotPending;
 }
 
 // 一次性拷贝她此刻看到的视图：摘要、切点以后给模型看的行、槽状态。之后两边互不相干。
@@ -63,7 +63,7 @@ export function forkView(deps: ForkDeps, from: string, options: { id?: string } 
       }
     }
   });
-  slots.fork(from, id, turn?.seen);
+  slots.fork(from, id, turn?.pending);
   usages.set(id, usage);
   return conversationInfo(store.conversation(id) as ConversationRow);
 }
