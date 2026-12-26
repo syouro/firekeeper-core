@@ -2,6 +2,8 @@ export const DEFAULTS = {
   // 来源：Hearth core/prompts/defaults.ts、core/tool-resources.ts；卸载占位按切片48追加改为info提示。
   "tools.keepParam": "可选。工具返回默认只在本回合保留原文，之后较大的会被移出上下文以省空间（需要时可重新获取）；这条返回之后还要反复对照就填 true。",
   "tools.elidedResult": "[info] 工具结果已移出上下文，原文不再显示",
+  "tools.turnElided": "[正文已省略]",
+  "tools.turnTruncated": "…[正文已截断]",
   "tools.roundsExhausted": "本轮工具调用次数已用完。请根据已经取得的结果完成回复。",
   "tools.unknown": "本轮没有名为 {{name}} 的工具。",
   "tools.invalidArgs": "工具 {{name}} 未执行：参数不是合法 JSON（{{error}}）。收到的参数：{{raw}}\n请修正参数后重新调用。",

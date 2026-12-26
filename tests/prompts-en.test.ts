@@ -5,8 +5,8 @@ import { checkRuntimePrompt, createAgent, defineMechanism, type BuiltinPromptKey
 import { DEFAULTS } from "../src/prompts/defaults.js";
 import { PROMPTS_EN } from "../src/prompts/en.js";
 
-it("英文文案覆盖全部 37 个内置键，严格保留中文模板的占位符集合", () => {
-  expect(Object.keys(PROMPTS_EN)).toHaveLength(37);
+it("英文文案覆盖全部 39 个内置键，严格保留中文模板的占位符集合", () => {
+  expect(Object.keys(PROMPTS_EN)).toHaveLength(39);
   expect(Object.keys(PROMPTS_EN).sort()).toEqual(Object.keys(DEFAULTS).sort());
   for (const key of Object.keys(DEFAULTS) as BuiltinPromptKey[]) {
     const variables = [...DEFAULTS[key].matchAll(/\{\{(\w+)\}\}/g)].map(match => match[1]);

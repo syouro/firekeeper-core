@@ -51,13 +51,13 @@ export class TurnImagePreviews {
 
   // 没有请求时仅合并要保留的图片，不改变本回合的送达记录。
   merge(rows: Message[], request?: {
-    selected: Preview[]; attach: boolean; originalLastReceipt?: Message;
+    selected: Preview[]; attach: boolean; originals?: readonly Message[];
   }): Message[] {
     if (!this.byReceipt.size || this.budget.exhausted) return rows;
     let remaining = this.policy.maxTurnBase64 - this.budget.used;
     return rows.map((message, index) => {
-      // 达到工具轮上限时，最后一条回执的文字已加过提示，仍按原对象查。
-      const original = index === rows.length - 1 ? request?.originalLastReceipt ?? message : message;
+      // Text budgeting and the round-limit instruction may have replaced the receipt object.
+      const original = request?.originals?.[index] ?? message;
       const preview = this.byReceipt.get(original);
       if (!preview || (!request && !preview.keep) || typeof message.content !== "string") return message;
       const content: ContentPart[] = [{ type: "text", text: message.content }];
@@ -250,12 +250,12 @@ export interface Projected {
 
 // 每次尝试按所用端口重新投影；原数组不动，存储内容与模型所见分开。
 export function project(
-  input: ProjectionInput, vision: boolean, previews?: TurnImagePreviews, originalLastReceipt?: Message,
+  input: ProjectionInput, vision: boolean, previews?: TurnImagePreviews, originals?: readonly Message[],
 ): Projected {
   const { start, policy, prompts } = input;
   const bare = policy.toolImageBatch === "images-only";
   const selected: Preview[] = [];
-  const messages = previews?.merge(input.messages, { selected, attach: vision || bare, originalLastReceipt }) ?? input.messages;
+  const messages = previews?.merge(input.messages, { selected, attach: vision || bare, originals }) ?? input.messages;
   // 失败尝试不算送达。后续请求的预算变少或端口切换都不能抹去先前的成功。
   const commitPreviews = () => {
     for (const preview of selected) {

@@ -33,6 +33,6 @@ it("exports the exact warning codes received by host callbacks", () => {
   expectTypeOf<CallbackWarning["code"]>().toEqualTypeOf<AgentWarningCode>();
   expectTypeOf<AgentWarningCode>().toEqualTypeOf<
     "UNUSED_SLOT" | "ORPHAN_APPEND_TO_USER" | "UNREGISTERED_MESSAGE_KIND" | "CORRUPT_MESSAGE_KIND_READING"
-    | "COMPRESSION_THRESHOLD_BELOW_BASELINE" | "SQLITE_MULTIPLE_AGENTS"
+    | "COMPRESSION_THRESHOLD_BELOW_BASELINE" | "SQLITE_MULTIPLE_AGENTS" | "TURN_TOOL_BUDGET_EXCEEDED"
   >();
 });

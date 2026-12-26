@@ -9,7 +9,7 @@ const han = /\p{Script=Han}/u;
 it("defaults to English for every built-in template, title and purpose", () => {
   const defaults = assemble({}).agent.describe().prompts;
   expect(defaults).toEqual(assemble({ locale: "en" }).agent.describe().prompts);
-  expect(defaults).toHaveLength(37);
+  expect(defaults).toHaveLength(39);
   for (const entry of defaults) {
     expect(entry.title.trim()).not.toBe("");
     expect(entry.purpose.trim()).not.toBe("");

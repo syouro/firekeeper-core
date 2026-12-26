@@ -1302,6 +1302,11 @@ export interface ImagePolicy extends Partial<ImageLimits> {
 export interface OffloadConfig {
   /** Offload above this length, default 500. Nonpositive values disable automatic offload only. */
   autoMinChars?: number;
+  /**
+   * Optional soft limit in UTF-16 units for current main-loop tool result text, including reduction
+   * markers. Positive safe integer. Kept receipts and images are preserved. Omit for no turn limit.
+   */
+  turnMaxChars?: number;
 }
 
 /** Event properties available when selecting model ports. */
@@ -1355,11 +1360,17 @@ export type AgentWarningCode =
   | "UNREGISTERED_MESSAGE_KIND"
   | "CORRUPT_MESSAGE_KIND_READING"
   | "COMPRESSION_THRESHOLD_BELOW_BASELINE"
+  | "TURN_TOOL_BUDGET_EXCEEDED"
   | "SQLITE_MULTIPLE_AGENTS";
 
 /** Non-fatal kernel diagnostic. Branch on the stable code because the message may change. */
 export interface AgentWarning {
   code: AgentWarningCode;
+  /** First over-budget round of a main turn. Counts exclude images and kernel instructions. */
+  toolBudget?: {
+    maxChars: number; inputChars: number; projectedChars: number; overflowChars: number;
+    elided: number; truncated: number; kept: number;
+  };
   slot?: string;
   message: string;
   conversation?: string;

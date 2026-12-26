@@ -579,6 +579,20 @@ so compatible defaults can make them active again. The next successful
   record unchanged. Raising the limits permits a retry if the other eligibility
   checks still pass.
 
+### Budgeting tool text during a turn
+
+`offload.turnMaxChars` applies only to the active main loop. Each round
+projects the current receipts once before retries or fallback. Earlier
+batches may show `tools.turnElided` and the newest batch may end a shortened
+result with `tools.turnTruncated`. Call IDs, image blocks and the final
+round instruction survive. Mark results that must remain comparable with
+`ToolResult.keep: true`. A protected result can exceed the soft limit.
+
+The first overrun in a turn emits `TURN_TOOL_BUDGET_EXCEEDED`. Its
+`toolBudget` counts input, projected, overflow and maximum characters,
+plus omitted, truncated and kept receipts. It contains no receipt text.
+Auxiliary loops use their own messages and do not spend this budget.
+
 ### Choosing a tool image channel
 
 - Use `content: [textBlock, imageBlock]` for an ordinary receipt. Inline

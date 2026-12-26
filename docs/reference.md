@@ -418,6 +418,20 @@ to avoid waiting on its own queue. See the [state copy example](mechanisms.md#fo
 | `offload: {}` | Replace unmarked results longer than 500 characters with placeholders in projected history and compression material. |
 | `offload: { autoMinChars: 0 }` | Disable automatic replacement while keeping explicit controls. |
 
+To limit tool text **during** a main turn, opt in with
+`offload: { turnMaxChars: 60000 }`. Omission or `undefined` leaves the
+current turn unlimited, including with `offload: {}`. The value must be
+a positive safe integer. `readOffloadAutoMinChars` affects only earlier turns.
+
+Each model request counts the current loop's tool result text in UTF-16
+units, including omission and truncation markers. Older batches lose
+eligible text first. Remaining space is shared across the latest batch.
+Reductions persist through retries and later rounds of that turn. Kept
+receipts and minimum markers can exceed the limit. On the first overrun
+`TURN_TOOL_BUDGET_EXCEEDED` reports counts in `warning.toolBudget`.
+Images, preview handling, added instructions and auxiliary loops have
+separate rules. Stored results, forks and stream events retain the raw text.
+
 Offloading preserves the original timeline. Changing earlier results can
 reduce prefix reuse. `CACHE_BREAK` marks system boundaries for adapters that
 support them. Cache hits depend on the provider and prompt and are never guaranteed.

@@ -5,7 +5,8 @@ import { ModelRequestError } from "./model-error.js";
 import type { ModelRequests } from "./model-requests.js";
 import type { Slots } from "./slots.js";
 import type { CompressRow, Timeline } from "./timeline.js";
-import type { OffloadConfig, SummaryLifecycle } from "./types.js";
+import type { SummaryLifecycle } from "./types.js";
+import type { OffloadSettings } from "./tool-offload.js";
 import type { AgentPlugs } from "./types.js";
 import type { AgentStore, Clock, CompressConfig, CompressContext, CompressNowResult, CompressSettings, ConversationSummary, HookErrorInfo, Message, ModelUsage, PromptResolver, TurnChunk } from "./types.js";
 
@@ -129,7 +130,7 @@ interface ActiveCompressRun extends Omit<CompressRun, "auxiliary"> {
 export interface CompressorDeps {
   summaryLifecycles: readonly SummaryLifecycle[];
   warn: Warn;
-  currentOffload(): Required<OffloadConfig> | undefined;
+  currentOffload(): OffloadSettings | undefined;
   store: AgentStore;
   timeline: Timeline;
   slots: Slots;

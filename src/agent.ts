@@ -8,6 +8,7 @@ import {
   livePlan, narrowToolPlan, planTurnKinds, resolveMaxToolRounds, runToolCall, type PipelineContext,
 } from "./tools.js";
 import { checkOffload, elideToolMessages } from "./tool-offload.js";
+import { TurnToolBudget } from "./turn-tool-budget.js";
 import { checkSwitch, Switches } from "./switches.js";
 import { checkManifest, mountMechanisms } from "./mechanism.js";
 import { checkStorage, runMigrations, storageHandle } from "./storage.js";
@@ -156,8 +157,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
     if (!offload || !plugs.readOffloadAutoMinChars) return offload;
     try {
       const value = plugs.readOffloadAutoMinChars();
-      if (value === false) return { autoMinChars: 0 };
-      if (typeof value === "number" && Number.isFinite(value) && value > 0) return { autoMinChars: value };
+      if (value === false) return { ...offload, autoMinChars: 0 };
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) return { ...offload, autoMinChars: value };
     } catch { /* 读取运行覆盖失败时，继续使用已校验的装配原值。 */ }
     return offload;
   }
@@ -404,8 +405,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
         readings.push({ id, sample, area: "reading", message: base + index, start: 0, end: sample.length });
       } : undefined;
     const messageIds: (number | undefined)[] | undefined = userImageOffload ? [] : undefined;
+    const policy = currentOffload();
     const historyItems = timeline.historyItems(
-      event.conversation, from, retry?.messageId, currentOffload(), reading(0), messageIds,
+      event.conversation, from, retry?.messageId, policy, reading(0), messageIds,
     );
     const history = historyItems.map(item => item.message);
     // 整个回合只装配这一次：工具循环里多次调模型，用的是同一份 system 与前后缀。
@@ -542,17 +544,18 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
         toolOutcomes: toolOutcomes && rows.map(message => toolOutcomes.get(message)) };
     };
     const allowEmptyReply = declared.allowEmptyReply && reply.to === "caller";
+    const turnBudget = policy?.turnMaxChars === undefined ? undefined : new TurnToolBudget(policy.turnMaxChars, prompts, warn);
     // 从 Hearth loopCore 抽取：工具轮扩展消息，达到上限后不给工具再收尾一次。
     let openingObserved = false;
     for (let round = 0; round <= maxRounds; round++) {
       event.signal?.throwIfAborted();
       // 用户拒绝之后不再给工具：让她用话回应，而不是换个法子再试。
       const available = round < maxRounds && plan.specs.length && !pipeline.state.denied ? plan.specs : undefined;
-      let modelMessages = [...modelBase, ...messages.slice(turnBase)];
-      let originalLastReceipt: Message | undefined;
+      const originals = [...modelBase, ...messages.slice(turnBase)];
+      // Budget the current loop once per round, before port-specific retries and the final instruction.
+      let modelMessages = turnBudget?.project(originals, modelBase.length) ?? originals;
       if (round === maxRounds && messages[messages.length - 1]?.role === "tool") {
-        const last = messages[messages.length - 1];
-        originalLastReceipt = last;
+        const last = modelMessages[modelMessages.length - 1];
         modelMessages = [...modelMessages.slice(0, -1), {
           ...last, content: appendText(last.content, prompts.get("tools.roundsExhausted")),
         }];
@@ -574,13 +577,13 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
       };
       // 成功的总是最后一次尝试：它的投影覆盖之前失败尝试的记录。
       let projection: ReturnType<typeof project> | undefined;
-      // 往轮自动卸载已在history完成；这里仅处理调用方明确标记，不能卸载本轮工具结果。
+      // Automatic history offload already ran. Only explicit elision remains here.
       const projectFor = offload ? elideToolMessages(modelMessages, prompts) : modelMessages;
       const prepare = (port: ModelPort) => {
         const vision = port.capabilities?.vision === true;
         projection = project(
           { messages: projectFor, start: history.length, policy: imagePolicy, prompts, userImageOffload, messageIds },
-          vision, previews, originalLastReceipt,
+          vision, previews, originals,
         );
         return projection.messages;
       };

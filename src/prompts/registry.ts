@@ -7,6 +7,8 @@ export const REGISTRY: (Omit<Required<PromptEntry>, "default" | "key"> & { key: 
     level: "yellow", placeholders: [] },
   { key: "tools.elidedResult", title: "工具正文卸载占位", purpose: "以info提示说明结果已移出上下文，不表示工具失败",
     level: "yellow", placeholders: [] },
+  { key: "tools.turnElided", title: "本轮工具正文省略", purpose: "标记本回合内省略的工具结果正文", level: "yellow", placeholders: [] },
+  { key: "tools.turnTruncated", title: "本轮工具正文截断", purpose: "标记本回合内截断的工具结果正文", level: "yellow", placeholders: [] },
   { key: "tools.roundsExhausted", title: "工具轮数用尽", purpose: "工具循环达到上限时让模型收尾", level: "red", placeholders: [] },
   { key: "tools.unknown", title: "未知工具", purpose: "模型调用本轮未提供的工具时的结果", level: "yellow", placeholders: ["name"] },
   { key: "tools.invalidArgs", title: "工具参数非法", purpose: "模型给出的工具参数不是合法 JSON 时交回的结果，让模型修正后重试", level: "yellow", placeholders: ["name", "error", "raw"] },
@@ -61,6 +63,8 @@ export const REGISTRY: (Omit<Required<PromptEntry>, "default" | "key"> & { key: 
 export const ENGLISH_METADATA = {
   "tools.keepParam": ["Keep a tool result", "Explain when to retain a large result for future turns."],
   "tools.elidedResult": ["Offloaded result", "Mark a successful result whose full text has left the context."],
+  "tools.turnElided": ["Omitted tool text", "Mark a receipt whose text was removed to meet the turn budget."],
+  "tools.turnTruncated": ["Truncated tool text", "Mark a receipt shortened to meet the turn budget."],
   "tools.roundsExhausted": ["Tool round limit", "Ask the model to finish using the results it already has."],
   "tools.unknown": ["Unknown tool", "Report a request for a tool unavailable this turn."],
   "tools.invalidArgs": ["Invalid tool arguments", "Show the JSON error so the model can correct the arguments."],

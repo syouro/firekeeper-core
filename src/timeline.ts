@@ -3,9 +3,9 @@ import type { Warn } from "./warnings.js";
 import { affixContent, checkUserParts, compressText, textOf } from "./images.js";
 import { TurnError } from "./failure.js";
 import { report } from "./hooks.js";
-import { elideToolMessages } from "./tool-offload.js";
+import { elideToolMessages, type OffloadSettings } from "./tool-offload.js";
 import { omitTextSignature } from "./model-signatures.js";
-import type { ImageLimits, ModelViewItem, OffloadConfig } from "./types.js";
+import type { ImageLimits, ModelViewItem } from "./types.js";
 import type { AppendToUserReading, HookErrorInfo, MessageKindInfo } from "./types.js";
 import type { StoredToolOutcome } from "./types.js";
 import type { AgentStore, AppendResult, Clock, Message, MessageAuthor, MessageKindDeclaration, MessageOrigin, MessageRow, ModelReading, PromptResolver, StoredRow, TimelineEntry, TimelineHandle, TimelineListOptions, TimelineReader } from "./types.js";
@@ -255,12 +255,12 @@ export class Timeline {
   }
 
   // from：压缩切点，只载入 id ≥ from 的行。
-  history(conversation: string, from?: number, before?: number, offload?: Required<OffloadConfig>): Message[] {
+  history(conversation: string, from?: number, before?: number, offload?: OffloadSettings): Message[] {
     return this.historyItems(conversation, from, before, offload).map(item => item.message);
   }
 
   historyItems(
-    conversation: string, from?: number, before?: number, offload?: Required<OffloadConfig>,
+    conversation: string, from?: number, before?: number, offload?: OffloadSettings,
     onReading?: (index: number, id: string, text: string) => void, messageIds?: (number | undefined)[],
   ): ModelViewItem[] {
     const rows = this.modelRows(conversation, from, before);
@@ -436,7 +436,7 @@ export class Timeline {
   }
 
   // Include excluded rows here because unseen rows still block compression.
-  compressRows(conversation: string, from?: number, offload?: Required<OffloadConfig>): CompressRow[] {
+  compressRows(conversation: string, from?: number, offload?: OffloadSettings): CompressRow[] {
     const entries = this.store.listMessages(conversation, { from }).map(entry);
     return this.resolveAnchors(entries).map(({ item, anchorId }) => {
       const record = this.reading(item.kind);

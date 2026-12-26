@@ -1,18 +1,24 @@
 import type { Message, MessageContent, OffloadConfig, PromptResolver, ToolCall } from "./types.js";
 
-export function checkOffload(value: unknown): Required<OffloadConfig> | undefined {
+export type OffloadSettings = OffloadConfig & { autoMinChars: number };
+
+export function checkOffload(value: unknown): OffloadSettings | undefined {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("offload must be an object");
   }
   for (const key of Object.keys(value)) {
-    if (key !== "autoMinChars") throw new TypeError(`Unknown offload field: ${key}`);
+    if (key !== "autoMinChars" && key !== "turnMaxChars") throw new TypeError(`Unknown offload field: ${key}`);
   }
   const threshold = "autoMinChars" in value ? value.autoMinChars : undefined;
   if (threshold !== undefined && (typeof threshold !== "number" || !Number.isFinite(threshold))) {
     throw new TypeError("offload.autoMinChars must be a finite number");
   }
-  return { autoMinChars: threshold ?? 500 };
+  const limit = "turnMaxChars" in value ? value.turnMaxChars : undefined;
+  if (limit !== undefined && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1)) {
+    throw new TypeError("offload.turnMaxChars must be a positive safe integer");
+  }
+  return { autoMinChars: threshold ?? 500, ...(limit !== undefined ? { turnMaxChars: limit } : {}) };
 }
 
 // 来源：Hearth core/providers/types.ts textOf；不能复用F textOf：H块间单LF且图片计4字符，F双LF且不计图。
@@ -32,7 +38,7 @@ function lastUserIndex(messages: readonly Message[]): number {
 export function elideToolMessages(
   messages: readonly Message[],
   prompts: PromptResolver,
-  policy?: Required<OffloadConfig>,
+  policy?: OffloadSettings,
   boundary = lastUserIndex(messages),
 ): Message[] {
   return messages.map((message, index) => {

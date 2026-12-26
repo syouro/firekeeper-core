@@ -4,6 +4,8 @@ import type { BuiltinPromptKey } from "./defaults.js";
 export const PROMPTS_EN: Readonly<Record<BuiltinPromptKey, string>> = Object.freeze({
   "tools.keepParam": "Optional. Large results may be removed from context after this turn to save space. You can fetch them again. Set this to true if you will need the full result for later reference.",
   "tools.elidedResult": "[info] The tool result has been removed from context. Its original content is no longer shown.",
+  "tools.turnElided": "[text omitted]",
+  "tools.turnTruncated": "…[text truncated]",
   "tools.roundsExhausted": "You have reached the tool round limit for this turn. Finish your reply using the results you already have.",
   "tools.unknown": "No tool named {{name}} is available this turn.",
   "tools.invalidArgs": "Tool {{name}} did not run because its arguments were invalid JSON ({{error}}). Received {{raw}}\nCorrect the arguments and call the tool again.",
