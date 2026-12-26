@@ -482,9 +482,12 @@ An inherited recap depends on rows left in an ancestor. The preview returns
 false and rebuilding returns `not-rebuildable` even after further compression,
 observer replacement or a selective fork that copies the recap. Custom stores
 must persist `inherited: true` on active summaries and archived revisions.
-SQLite upgrades recognize legacy `upto: 0` rows. Older summaries whose cutoff
-already advanced may lack this evidence. Eligibility cannot prove all source
-rows survived an earlier upgrade or deletion.
+SQLite migration `011` marks a legacy recap as inherited if the current
+summary or any archived revision has `upto: 0`, or if no local message
+precedes the cutoff. This includes empty conversations. A selective fork
+made **after** a view fork was compressed in 0.3.x can have local rows
+before its cutoff and no copied revisions. In that case the upgrade cannot
+detect the inherited text. Check the source history before rebuilding.
 
 The default summarizer sends all eligible history in one request. If it
 exceeds the model's context window or the rebuild otherwise fails or is

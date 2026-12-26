@@ -115,16 +115,26 @@ function start(store: SqliteStore, onWarning: AgentPlugs["onWarning"], manifest:
   });
 }
 
-it("upgrades zero-cutoff recaps and preserves inherited active and archived summaries across reopen", async () => {
-  const path = join(dir, "legacy.db");
+function openLegacy(path: string) {
   const legacy = open(path);
-  legacy.ensureConversation("kid", 1);
-  legacy.ensureConversation("local", 1);
-  // Recreate the pre-011 summary schema and insert rows through the legacy columns.
+  // Restore the pre-011 summary schema before populating the legacy columns.
   legacy.sql.exec(`
     ALTER TABLE summaries DROP COLUMN inherited;
     ALTER TABLE summary_revisions DROP COLUMN inherited;
     DELETE FROM _migrations WHERE owner = 'kernel' AND id = '011';
+  `);
+  return legacy;
+}
+
+const message = (content: string) => ({ kind: "user", payload: JSON.stringify({ role: "user", content }) });
+
+it("upgrades zero-cutoff recaps and preserves inherited active and archived summaries across reopen", async () => {
+  const path = join(dir, "legacy.db");
+  const legacy = openLegacy(path);
+  legacy.ensureConversation("kid", 1);
+  legacy.ensureConversation("local", 1);
+  legacy.insertMessages("local", [message("covered")], 1);
+  legacy.sql.exec(`
     INSERT INTO summaries VALUES ('kid', 0, 'parent', 1), ('local', 8, 'local history', 2);
     INSERT INTO summary_revisions (conversation_id, upto, content, updated_at, archived_at)
       VALUES ('kid', 0, 'earlier', 0, 1), ('local', 3, 'local revision', 1, 2);
@@ -149,6 +159,32 @@ it("upgrades zero-cutoff recaps and preserves inherited active and archived summ
     { content: "parent", inherited: 1 }, { content: "merged", inherited: 1 },
   ]);
   expect(reopened.sql.all("PRAGMA foreign_key_check")).toEqual([]);
+});
+
+it.each(["compressed", "selective", "empty"])("protects a legacy %s fork when its cutoff is positive", async scenario => {
+  const path = join(dir, "legacy-fork.db");
+  const legacy = openLegacy(path);
+  legacy.ensureConversation("parent", 1);
+  legacy.insertMessages("parent", [message("only in parent")], 1);
+  legacy.createConversation({ id: "child", createdAt: 2, updatedAt: 2, forkFrom: "parent" });
+  const ids = scenario === "empty" ? [] : legacy.insertMessages("child", [message("visible"), message("recent")], 2);
+  const upto = scenario === "compressed" ? ids[1] : ids[0] ?? 1;
+  if (scenario === "compressed") {
+    legacy.sql.run(`INSERT INTO summary_revisions (conversation_id, upto, content, updated_at, archived_at)
+      VALUES ('child', 0, 'parent recap', 2, 3)`);
+  }
+  legacy.sql.run("INSERT INTO summaries VALUES ('child', ?, 'inherited recap', 3)", upto);
+  legacy.close();
+
+  const store = open(path);
+  // Even an empty fork can later accumulate enough local rows to pass the ordinary size check.
+  if (scenario === "empty") store.insertMessages("child", [message("new"), message("latest")], 4);
+  const agent = start(store, undefined, { compress: { thresholdTokens: 100, keepRecentTurns: 1 } });
+  try {
+    expect(agent.compress.canRebuildFromStoredRows("child")).toBe(false);
+    expect(await agent.compress.now("child", { rebuild: true })).toEqual({ ok: false, reason: "not-rebuildable" });
+    expect(store.loadSummary("child")).toEqual({ upto, content: "inherited recap", updatedAt: 3, inherited: true });
+  } finally { await agent.close(); }
 });
 
 it("warns the second active agent across connections and releases each agent exactly once", async () => {
