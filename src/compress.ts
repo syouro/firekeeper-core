@@ -4,6 +4,7 @@ import { withoutElided } from "./images.js";
 import { ModelRequestError } from "./model-error.js";
 import type { ModelRequests } from "./model-requests.js";
 import type { Slots } from "./slots.js";
+import { hasInheritedRecap } from "./summary.js";
 import type { CompressRow, Timeline } from "./timeline.js";
 import type { SummaryLifecycle } from "./types.js";
 import type { OffloadSettings } from "./tool-offload.js";
@@ -144,7 +145,8 @@ export interface CompressorDeps {
 }
 
 function checkVersion(stored: ConversationSummary | undefined, expected: ConversationSummary | undefined) {
-  if (stored?.upto !== expected?.upto || stored?.content !== expected?.content || stored?.updatedAt !== expected?.updatedAt) {
+  if (stored?.upto !== expected?.upto || stored?.content !== expected?.content || stored?.updatedAt !== expected?.updatedAt
+    || hasInheritedRecap(stored) !== hasInheritedRecap(expected)) {
     throw new Error("Cannot overwrite a summary whose version has changed");
   }
 }
@@ -173,7 +175,7 @@ export class Compressor {
   private plan(conversation: string, settings: CompressSettings, rebuild?: true) {
     const original = this.deps.store.loadSummary(conversation);
     // forkView stores only the visible suffix. Its inherited recap has no local source rows.
-    if (rebuild && original?.upto === 0) return { ok: false, reason: "not-rebuildable" } as const;
+    if (rebuild && hasInheritedRecap(original)) return { ok: false, reason: "not-rebuildable" } as const;
     const rows = this.deps.timeline.compressRows(conversation, rebuild ? undefined : original?.upto, this.deps.currentOffload());
     const upto = pickUpto(rows, settings.keepRecentTurns);
     if (upto === undefined) return { ok: false, reason: "nothing-to-compress" } as const;
@@ -334,6 +336,7 @@ export class Compressor {
     }
     signal?.throwIfAborted();
     const summary: ConversationSummary = { upto, content, updatedAt: clock.now() };
+    if (hasInheritedRecap(previous)) summary.inherited = true;
     // 全部成功才一起落：摘要与各段的写入在一个事务里，任何一步抛错整个回滚、切点不动。
     let current = "compress";
     try {
@@ -370,7 +373,7 @@ export class Compressor {
           ...(owner === main?.owner ? { replaceSummary: (next: { content: string; commit?: () => void }) => {
             calls.assert();
             if (!next || typeof next.content !== "string" || !next.content.trim() || (next.commit !== undefined && typeof next.commit !== "function")) throw new Error("Invalid summary replacement");
-            const replacement = { upto, content: next.content, updatedAt: clock.now() };
+            const replacement = { ...latest, content: next.content, updatedAt: clock.now() };
             store.sql.transaction(() => {
               checkVersion(store.loadSummary(conversation), latest);
               store.saveSummary(conversation, replacement);

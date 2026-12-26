@@ -418,10 +418,18 @@ to avoid waiting on its own queue. See the [state copy example](mechanisms.md#fo
 | `offload: {}` | Replace unmarked results longer than 500 characters with placeholders in projected history and compression material. |
 | `offload: { autoMinChars: 0 }` | Disable automatic replacement while keeping explicit controls. |
 
-To limit tool text **during** a main turn, opt in with
-`offload: { turnMaxChars: 60000 }`. Omission or `undefined` leaves the
-current turn unlimited, including with `offload: {}`. The value must be
-a positive safe integer. `readOffloadAutoMinChars` affects only earlier turns.
+To limit tool text **during** a main turn, set `turnMaxChars` to a positive
+safe integer. Omitting it or setting it to `undefined` leaves the current
+turn unlimited, including with `offload: {}`.
+
+- `offload: { turnMaxChars: 60000 }` also enables automatic offloading of
+  prior results with the default `autoMinChars: 500`.
+- `offload: { turnMaxChars: 60000, autoMinChars: 0 }` applies the turn budget
+  without automatically eliding prior results.
+
+Both configurations inject the optional `keep` parameter unless a tool
+declares its own `keep` or sets `disableKeepParameter`. A runtime
+`readOffloadAutoMinChars` override changes only the prior-turn threshold.
 
 Each model request counts the current loop's tool result text in UTF-16
 units, including omission and truncation markers. Older batches lose
@@ -470,10 +478,16 @@ visibility, anchor and offload rules, and omits the previous summary.
 The queued operation checks again. Missing conversations and disabled
 compression give a false preview. No cutoff or an empty slice returns
 `nothing-to-compress` without running hooks or changing the summary.
-An inherited view-fork summary with `upto: 0` returns `not-rebuildable`
-because the source rows stayed in the parent. After later merges or hard
-deletes, eligibility alone cannot establish that all source rows survive.
+An inherited recap depends on rows left in an ancestor. The preview returns
+false and rebuilding returns `not-rebuildable` even after further compression,
+observer replacement or a selective fork that copies the recap. Custom stores
+must persist `inherited: true` on active summaries and archived revisions.
+SQLite upgrades recognize legacy `upto: 0` rows. Older summaries whose cutoff
+already advanced may lack this evidence. Eligibility cannot prove all source
+rows survived an earlier upgrade or deletion.
 
-Before commit, failure or cancellation leaves the old summary intact.
+The default summarizer sends all eligible history in one request. If it
+exceeds the model's context window or the rebuild otherwise fails or is
+cancelled before commit, the old summary remains in place.
 After commit, even an observer abort leaves the new summary in place.
 Read `agent.compress.summary(id)` if the operation rejects during observation.

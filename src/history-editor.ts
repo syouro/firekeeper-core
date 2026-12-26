@@ -1,4 +1,5 @@
 import { conversationInfo, newConversationId, type ForkDeps } from "./conversations.js";
+import { hasInheritedRecap } from "./summary.js";
 import type { ConversationHistoryEditor, TimelineEntry } from "./types.js";
 
 // 分支只复制所选历史的原行。一次键属于父会话，新的 ID 供图片和切点重映。
@@ -22,6 +23,7 @@ function forkPrefix(
     const firstVisible = rows.findIndex(row => row.id >= summary.upto);
     const upto = firstVisible < 0 ? newIds[newIds.length - 1] + 1 : newIds[firstVisible];
     const copy = { ...summary, upto };
+    if (hasInheritedRecap(summary)) copy.inherited = true;
     store.saveSummary(target, copy);
     for (const lifecycle of summaryLifecycles) {
       const result: unknown = lifecycle.fork?.({ from, to: target, source: structuredClone(summary), target: copy });

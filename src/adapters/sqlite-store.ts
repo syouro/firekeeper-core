@@ -1,4 +1,5 @@
 import { sqliteFiles } from "./sqlite-agents.js";
+import { hasInheritedRecap } from "../summary.js";
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync } from "node:fs";
@@ -144,6 +145,15 @@ const KERNEL_MIGRATIONS: { id: string; sql: string }[] = [
     `,
   },
   { id: "010", sql: "ALTER TABLE messages ADD COLUMN origin_speaker TEXT;" },
+  {
+    id: "011",
+    sql: `
+      ALTER TABLE summaries ADD COLUMN inherited INTEGER NOT NULL DEFAULT 0 CHECK (inherited IN (0, 1));
+      ALTER TABLE summary_revisions ADD COLUMN inherited INTEGER NOT NULL DEFAULT 0 CHECK (inherited IN (0, 1));
+      UPDATE summaries SET inherited = 1 WHERE upto = 0;
+      UPDATE summary_revisions SET inherited = 1 WHERE upto = 0;
+    `,
+  },
 ];
 
 interface RawTimerRow {
@@ -516,20 +526,23 @@ export class SqliteStore implements AgentStore {
   }
 
   loadSummary(conversation: string): ConversationSummary | undefined {
-    const row = this.db.prepare("SELECT upto, content, updated_at FROM summaries WHERE conversation_id = ?").get(conversation) as { upto: number; content: string; updated_at: number } | undefined;
-    return row && { upto: row.upto, content: row.content, updatedAt: row.updated_at };
+    const row = this.db.prepare("SELECT upto, content, updated_at, inherited FROM summaries WHERE conversation_id = ?")
+      .get(conversation) as { upto: number; content: string; updated_at: number; inherited: number } | undefined;
+    return row && { upto: row.upto, content: row.content, updatedAt: row.updated_at,
+      ...(row.inherited ? { inherited: true } : {}) };
   }
 
   saveSummary(conversation: string, summary: ConversationSummary): void {
     this.db.transaction(() => {
       this.db.prepare(`
-        INSERT INTO summary_revisions (conversation_id, upto, content, updated_at, archived_at)
-        SELECT conversation_id, upto, content, updated_at, ? FROM summaries WHERE conversation_id = ?
+        INSERT INTO summary_revisions (conversation_id, upto, content, updated_at, archived_at, inherited)
+        SELECT conversation_id, upto, content, updated_at, ?, inherited FROM summaries WHERE conversation_id = ?
       `).run(summary.updatedAt, conversation);
       this.db.prepare(`
-        INSERT INTO summaries (conversation_id, upto, content, updated_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT (conversation_id) DO UPDATE SET upto = excluded.upto, content = excluded.content, updated_at = excluded.updated_at
-      `).run(conversation, summary.upto, summary.content, summary.updatedAt);
+        INSERT INTO summaries (conversation_id, upto, content, updated_at, inherited) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (conversation_id) DO UPDATE SET upto = excluded.upto, content = excluded.content,
+          updated_at = excluded.updated_at, inherited = excluded.inherited
+      `).run(conversation, summary.upto, summary.content, summary.updatedAt, hasInheritedRecap(summary) ? 1 : 0);
     })();
   }
 

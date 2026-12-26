@@ -163,6 +163,72 @@ it("refuses a view fork with an inherited recap even if its visible suffix is lo
   expect(f.order).toEqual([]);
 });
 
+it.each(["prefix", "incremental", "observer"] as const)("protects the inherited recap after %s changes its cutoff", async path => {
+  const f = fixture();
+  const { agent, store } = f;
+  await agent.conversations.fork("c", { id: "kid" });
+  store.insertMessages("kid", [row("four"), row("five")], 1);
+  if (path !== "prefix") {
+    if (path === "observer") f.observe.mockImplementationOnce(ctx => { ctx.replaceSummary!({ content: "refined" }); });
+    expect(await agent.compress.now("kid")).toEqual({ ok: true });
+    expect(f.main.mock.calls[0][0].previous?.content).toBe("old summary");
+    expect(store.loadSummary("kid")?.content).toBe(path === "observer" ? "refined" : "rebuilt");
+  }
+  const ids = agent.timeline.list("kid").map(entry => entry.id);
+  expect(await agent.editHistory("kid", edit => edit.fork("grand", ids.at(-1)!, ids)))
+    .toMatchObject({ ok: true, value: { rebuild: false } });
+  const before = [...f.order];
+  for (const id of ["kid", "grand"]) {
+    const summary = store.loadSummary(id)!;
+    if (id === "grand" || path !== "prefix") expect(summary.upto).toBeGreaterThan(0);
+    expect(agent.compress.canRebuildFromStoredRows(id)).toBe(false);
+    expect(await agent.compress.now(id, rebuild)).toEqual({ ok: false, reason: "not-rebuildable" });
+    expect(store.loadSummary(id)).toEqual(summary);
+    expect(summary.inherited).toBe(true);
+  }
+  expect(f.order).toEqual(before);
+  expect(store.loadSummary("c")).toEqual(f.original);
+
+  // Explicit invalidation discards the inherited content. Archive rows must not block a fresh recap.
+  expect(await agent.editHistory("kid", edit => edit.invalidateSummary(false))).toEqual({ ok: true, value: undefined });
+  expect(agent.compress.canRebuildFromStoredRows("kid")).toBe(true);
+  expect(await agent.compress.now("kid", rebuild)).toEqual({ ok: true });
+  expect(store.loadSummary("kid")).not.toHaveProperty("inherited");
+  expect(agent.compress.canRebuildFromStoredRows("grand")).toBe(false);
+});
+
+it("recognizes legacy zero cutoffs returned by custom stores before remapping or advancing them", async () => {
+  const { agent, store } = fixture();
+  const load = store.loadSummary.bind(store);
+  vi.spyOn(store, "loadSummary").mockImplementation(id => {
+    const summary = load(id);
+    if (id === "c" && summary?.upto === 0) return { upto: 0, content: summary.content, updatedAt: summary.updatedAt };
+    return summary;
+  });
+  store.saveSummary("c", { upto: 0, content: "inherited", updatedAt: 0 });
+  expect(agent.compress.canRebuildFromStoredRows("c")).toBe(false);
+  expect(await agent.compress.now("c", rebuild)).toEqual({ ok: false, reason: "not-rebuildable" });
+  const ids = agent.timeline.list("c").map(entry => entry.id);
+  expect(await agent.editHistory("c", edit => edit.fork("prefix", ids.at(-1)!, ids)))
+    .toMatchObject({ ok: true, value: { rebuild: false } });
+  expect(await agent.compress.now("c")).toEqual({ ok: true });
+  for (const id of ["c", "prefix"]) {
+    expect(store.loadSummary(id)).toMatchObject({ inherited: true });
+    expect(agent.compress.canRebuildFromStoredRows(id)).toBe(false);
+  }
+});
+
+it("checks the inherited flag in the summary version before committing a rebuild", async () => {
+  const f = fixture();
+  f.main.mockImplementationOnce(async () => {
+    f.store.saveSummary("c", { ...f.original, inherited: true });
+    return { content: "local only", commit: f.mainCommit };
+  });
+  expect(await f.agent.compress.now("c", rebuild)).toEqual({ ok: false, reason: "failed" });
+  expect(f.store.loadSummary("c")).toEqual({ ...f.original, inherited: true });
+  expect(f.invalidate).not.toHaveBeenCalled();
+});
+
 it.each(["no cutoff", "excluded slice"])("skips rebuilds with %s without invoking model or hooks", async scenario => {
   const f = fixture();
   f.store.deleteMessages("c");

@@ -386,8 +386,14 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 | `offload: {}` | 未标记且长度大于 500 个字符的结果，在发给模型的历史和压缩材料中替换为占位文本。 |
 | `offload: { autoMinChars: 0 }` | 关闭自动替换，保留显式控制。 |
 
-用 `offload: { turnMaxChars: 60000 }` 单独启用主回合内的工具正文预算。
-只接受正安全整数，省略或设为 `undefined` 时不限制本轮。`readOffloadAutoMinChars` 只影响往轮。
+用正安全整数 `turnMaxChars` 设置主回合内的工具正文预算。省略或设为 `undefined` 时不限制本轮。
+
+- `offload: { turnMaxChars: 60000 }` 也会按默认的 `autoMinChars: 500` 自动卸载往轮工具结果。
+- `offload: { turnMaxChars: 60000, autoMinChars: 0 }` 启用本轮预算，同时关闭往轮结果的自动卸载。
+
+两种配置都会为工具注入可选的 `keep` 参数，除非工具已声明同名参数或设置了 `disableKeepParameter`。
+运行时的 `readOffloadAutoMinChars` 只覆盖往轮阈值。
+
 预算按 UTF-16 计入正文和省略、截断标记，先省略较早批次，再在最新批次内分配剩余空间。
 重试和后续轮次不会恢复已省略的内容。`keep: true` 的结果和最小标记可能超额。
 本回合首次超额时，`TURN_TOOL_BUDGET_EXCEEDED` 通过 `warning.toolBudget` 报告计数。
@@ -419,6 +425,10 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 重建沿用原有的保留轮数、可见性、锚点和卸载规则，不带入旧摘要。
 `agent.compress.canRebuildFromStoredRows(id)` 检查当前条件，排队后会再检查。
 没有切点或过滤后为空时返回 `nothing-to-compress`，不调用钩子和模型。
-普通分叉继承的摘要若仍为 `upto: 0`，因缺少父会话原文而返回 `not-rebuildable`。
-后续合并或物理删除后，即使可以重建也不能保证原文齐全。
-提交前失败或取消会保留旧摘要，提交后观察者报错或取消不会撤销新摘要。
+普通分叉继承的摘要依赖祖先会话中的原文。即使后续压缩、观察者替换摘要或选择性分叉复制了摘要，
+检查仍返回 `false`，重建仍返回 `not-rebuildable`。自定义存储应在当前摘要和归档版本中保留
+`inherited: true`。SQLite 升级时能识别旧库中 `upto: 0` 的摘要。如果旧版已推进切点，
+继承关系可能无法识别。升级或物理删除后，即使可以重建也不能保证原文齐全。
+
+默认摘要器一次请求发送全部符合条件的历史。如果超出模型上下文窗口，或在提交前因其他原因失败或取消，
+旧摘要会保留。提交后观察者报错或取消不会撤销新摘要。

@@ -115,6 +115,42 @@ function start(store: SqliteStore, onWarning: AgentPlugs["onWarning"], manifest:
   });
 }
 
+it("upgrades zero-cutoff recaps and preserves inherited active and archived summaries across reopen", async () => {
+  const path = join(dir, "legacy.db");
+  const legacy = open(path);
+  legacy.ensureConversation("kid", 1);
+  legacy.ensureConversation("local", 1);
+  // Recreate the pre-011 summary schema and insert rows through the legacy columns.
+  legacy.sql.exec(`
+    ALTER TABLE summaries DROP COLUMN inherited;
+    ALTER TABLE summary_revisions DROP COLUMN inherited;
+    DELETE FROM _migrations WHERE owner = 'kernel' AND id = '011';
+    INSERT INTO summaries VALUES ('kid', 0, 'parent', 1), ('local', 8, 'local history', 2);
+    INSERT INTO summary_revisions (conversation_id, upto, content, updated_at, archived_at)
+      VALUES ('kid', 0, 'earlier', 0, 1), ('local', 3, 'local revision', 1, 2);
+  `);
+  legacy.close();
+  const upgraded = open(path);
+  expect(upgraded.loadSummary("kid")).toEqual({ upto: 0, content: "parent", updatedAt: 1, inherited: true });
+  expect(upgraded.loadSummary("local")).toEqual({ upto: 8, content: "local history", updatedAt: 2 });
+  const agent = start(upgraded, undefined, { compress: { thresholdTokens: 100, keepRecentTurns: 1 } });
+  try {
+    expect(await agent.compress.now("kid", { rebuild: true })).toEqual({ ok: false, reason: "not-rebuildable" });
+  } finally { await agent.close(); }
+  upgraded.saveSummary("kid", { upto: 9, content: "merged", updatedAt: 3, inherited: true });
+  upgraded.saveSummary("kid", { upto: 12, content: "latest", updatedAt: 4, inherited: true });
+  upgraded.close();
+
+  const reopened = open(path);
+  expect(reopened.appliedMigrations("kernel").filter(id => id === "011")).toHaveLength(1);
+  expect(reopened.loadSummary("kid")).toEqual({ upto: 12, content: "latest", updatedAt: 4, inherited: true });
+  expect(reopened.sql.all("SELECT content, inherited FROM summary_revisions ORDER BY id")).toEqual([
+    { content: "earlier", inherited: 1 }, { content: "local revision", inherited: 0 },
+    { content: "parent", inherited: 1 }, { content: "merged", inherited: 1 },
+  ]);
+  expect(reopened.sql.all("PRAGMA foreign_key_check")).toEqual([]);
+});
+
 it("warns the second active agent across connections and releases each agent exactly once", async () => {
   const path = join(dir, "shared.db");
   const a = open(path), b = open(path);

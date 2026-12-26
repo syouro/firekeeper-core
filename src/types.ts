@@ -483,8 +483,9 @@ export interface AgentStore {
   addToolPermit(permit: ToolPermit): void;
   removeToolPermit(tool: string, key: string): void;
 
-  /** Read the current summary. Replacements archive the previous revision. */
+  /** Return the current summary including its inherited flag. Legacy zero cutoffs imply inheritance. */
   loadSummary(conversation: string): ConversationSummary | undefined;
+  /** Persist the complete summary and archive the previous revision, preserving inherited on both. */
   saveSummary(conversation: string, summary: ConversationSummary): void;
   deleteSummary(conversation: string, revisions: boolean): void;
   loadConversationUsage(conversation: string): ConversationUsage | undefined;
@@ -995,6 +996,8 @@ export interface CompressNowResult {
 
 /** Active summary and the boundary of the uncompressed window. */
 export interface ConversationSummary {
+  /** The recap depends on history left in an ancestor. Local rows cannot rebuild it. */
+  inherited?: true;
   /** Rows with smaller ids are summarized. History resumes at this id. */
   upto: number;
   content: string;

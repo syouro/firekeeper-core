@@ -55,7 +55,7 @@ export function forkView(deps: ForkDeps, from: string, options: { id?: string } 
     if (turn?.messages.length) store.insertMessages(id, turnRows(turn.messages, turn.origin, turn.affixes), now);
     // 分支里所有的行都是窗口，摘要不覆盖其中任何一行。留痕是父会话的追查记录，不拷。
     if (summary) {
-      const target = { upto: 0, content: summary.content, updatedAt: summary.updatedAt };
+      const target = { ...summary, upto: 0, inherited: true as const };
       store.saveSummary(id, target);
       for (const lifecycle of deps.summaryLifecycles) {
         const result: unknown = lifecycle.fork?.({ from, to: id, source: structuredClone(summary), target: structuredClone(target) });
