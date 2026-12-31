@@ -32,6 +32,7 @@
   "files": [
     "dist/src",
     "examples/chat-tool.mjs",
+    "examples/crash-journal.mjs",
     "README.md",
     "README.zh-CN.md",
     "CHANGELOG.md",

@@ -14,6 +14,8 @@ beforeAll(() => {
   root = mkdtempSync(resolve("dist/crash-test-"));
   copyFileSync("package.json", join(root, "package.json"));
   copyFileSync("tests/fixtures/crash-input.mjs", join(root, "crash-input.mjs"));
+  copyFileSync("tests/fixtures/journal.mjs", join(root, "journal.mjs"));
+  copyFileSync("examples/crash-journal.mjs", join(root, "crash-journal.mjs"));
   compileFixture("tsconfig.build.json", join(root, "dist"));
 }, compileHookTimeout);
 afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
@@ -188,3 +190,22 @@ it("consumes the old marker at claim and binds a new one to the retry before I/O
     expect(read()).toBeUndefined();
   } finally { await agent.close(); store.close(); }
 }, 15_000);
+
+function journalProcess(mode: string, destination: string) {
+  const child = spawnSync(process.execPath, ["journal.mjs", destination + ".db", mode, destination],
+    { cwd: root, timeout: 10_000, encoding: "utf8" });
+  expect(child.error).toBeUndefined();
+  if (mode === "kill" || mode === "committed") expect(child.signal, child.stderr).toBe("SIGKILL");
+  else expect(child.status, child.stderr).toBe(0);
+}
+
+it.each(["inline", "deliver", "caller"])("recovers one factual notice after SIGKILL during %s", destination => {
+  journalProcess("kill", destination);
+  journalProcess("recover", destination);
+}, 25_000);
+
+it("clears the example journal after a normal turn and recognizes a reply committed before SIGKILL", () => {
+  journalProcess("normal", "normal");
+  journalProcess("committed", "committed");
+  journalProcess("recover", "committed");
+}, 35_000);

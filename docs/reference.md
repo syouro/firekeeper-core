@@ -364,8 +364,24 @@ If the confirmer throws or rejects, the tool stays blocked. Only the host's
 A crash can follow an external side effect before the receipt commits.
 Use a stable business idempotency key. `ToolContext` has no call id and
 `acceptedInput` is optional. `onSpokeCommit` covers same-store writes only.
+For a deferred write, say “will be saved with the reply”. Saying “already
+saved” is premature because the callback runs only when a spoken reply commits.
 Host delivery errors reach `onHookError` at `"delivery"` and mechanism
 observer errors at `"onDelivered"`.
+
+A mid-turn `SIGKILL` loses every buffered, uncommitted tool round, including
+completed calls, unless you journal them separately. The optional
+[crash journal](../examples/crash-journal.mjs) records intent and receipts
+and adds a factual notice on a later turn. It cannot restore native tool
+messages, signatures or previews. Silent and caller turns can leave evidence
+after completion but before cleanup. See [journal boundaries](mechanisms.md#tool-crash-journal).
+
+Abort is cooperative. Run blocking or untrusted tools in killable subprocesses
+and wait for child exit before settling the tool. During shutdown race
+`agent.close()` against a host deadline. If it expires, exit the worker.
+Never close the store and keep running while a tool may still use it.
+Use an external watchdog for a blocked event loop. See the
+[shutdown recipe](mechanisms.md#shutdown).
 
 Count usage in one `onModelAttempt` host plug or mechanism observer. It reports
 once per `(requestId, attempt)` on a best-effort basis across main, auxiliary

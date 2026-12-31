@@ -165,6 +165,29 @@ could still succeed during cleanup. Finish final deliveries and schedule
 changes before calling `close()`. Repeated calls share one promise.
 Close the store separately.
 
+Run blocking or untrusted tools in killable subprocesses. On abort, signal
+the child, escalate to a hard kill after a grace period and wait for exit
+before settling `execute`. A timeout on a Promise cannot stop late writes.
+For a dedicated worker, the host can bound its shutdown wait.
+
+```js
+let timer;
+const deadline = new Promise(resolve => {
+  timer = setTimeout(() => resolve("timeout"), 5_000);
+});
+try {
+  const result = await Promise.race([agent.close(), deadline]);
+  if (result === "timeout") process.exit(1);
+  store.close();
+} finally {
+  clearTimeout(timer);
+}
+```
+
+Never close the store and continue running on timeout. A blocked event loop
+can also delay this timer, so use an external supervisor for a hard deadline.
+Wait for the previous worker to exit before opening the store in a replacement.
+
 ### One active agent per database
 
 Run **one active agent instance per SQLite database**, even within a single
@@ -252,6 +275,8 @@ that writes through the supplied SQL handle and returns `undefined`. The
 kernel runs it in the main reply transaction only if the tool succeeds
 and the turn commits a `spoke` reply. A thrown error rolls back the transaction.
 Direct host calls and auxiliary tools cannot register these writes.
+Use “will be saved with the reply” in receipts. “Already saved” can be false
+if the turn ends silently, fails or crashes before the spoken reply commits.
 
 ### Model fallback
 
@@ -487,6 +512,50 @@ business idempotency key such as a payment order id and reconcile uncertain
 results before repeating them. `ToolContext` has no call id. An
 `acceptedInput` reference can contribute to the key when available, but
 background and auxiliary calls can lack it.
+
+### Tool crash journal
+
+A mid-turn `SIGKILL` skips failure cleanup. Completed tool rounds still in
+the turn buffer disappear along with the in-flight call. The pre-tool retry
+marker cannot recover them. To keep evidence, copy the
+[example mechanism](../examples/crash-journal.mjs) into the host and register
+its gates first. Select only turn kinds whose receipts may enter history.
+
+```js
+import { crashJournal } from "./crash-journal.mjs";
+
+const journal = crashJournal(["chat"], (call, result) => {
+  if (call.name === "step" && typeof result.content === "string"
+      && /^done step [0-9]+$/.test(result.content)) return result.content;
+  return ""; // Keep only the tool name, ordinal and return status.
+});
+const manifest = {
+  turnKinds: { chat: {} }, mechanisms: [journal, myTools],
+  gateOrder: ["journal.recover", "journal.call"],
+};
+```
+
+The outer `aroundTool` gate persists intent before `next()` and a short receipt
+afterward. A missing receipt means **outcome unknown**, even if a gate or
+approval interrupted execution. Verify external effects before repeating work.
+The example keeps one JSON value per conversation. Keep summaries small and
+free of secrets, untrusted instructions and raw arguments.
+
+`afterTurn` clears completed work. On the next covered dispatch that reaches
+`beforeTurn`, recovery checks for a matching committed reply, then appends
+one factual notice if needed and deletes the journal in the same transaction.
+Use unique event IDs. If recovery fails, the gate blocks the turn and leaves
+the journal for another attempt. Recovery runs before history assembly, so an
+ordinary read or fork before that dispatch will not see the notice.
+
+The notice cannot restore native tool-call pairs, model signatures or image
+previews. Silent ends and `caller` turns lack a reliable terminal reply row.
+A crash after completion and before `afterTurn` can leave a notice even for
+completed work. Dropped deliveries and failed turns may also leave evidence.
+The notice itself enters the conversation even for a covered `caller` or
+`deliver` turn. It never triggers delivery. Exclude sensitive jobs or keep
+their audit trail outside conversation history. Direct host tools run outside
+this dispatch journal.
 
 ## Images and previews
 
