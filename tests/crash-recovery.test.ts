@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -204,6 +205,52 @@ it.each(["tool", "spoke", "failure", "usage"])("does not write or run a tool aft
   expect(store.loadConversationUsage("c")).toBeUndefined();
   expect(store.sql.get("SELECT total_changes() AS n")).toEqual(writesBefore);
 });
+
+it.each(["reply", "tool", "usage", "failure"])("waits for a competing SQLite writer before %s", async mode => {
+  const path = join(root, ++serial + ".db");
+  let executions = 0;
+  const steps = defineMechanism({ id: "steps", mount: () => ({
+    tools: [{ name: "step", turnKinds: ["chat"], description: "Step", parameters: {},
+      async execute() { executions++; return { content: "done" }; } }],
+  }) });
+  let exit: Promise<unknown[]> | undefined;
+  let locked = false;
+  const released = () => store.sql.get("SELECT value FROM agent_meta WHERE key = 'lock-test'");
+  const { agent, store, saved } = open(path, { mechanisms: [steps] }, { async *stream() {
+    if (!exit) {
+      // Start contention after acceptance, just before the first guarded write.
+      const child = fork(new URL("./fixtures/sqlite-lock.mjs", import.meta.url), [path],
+        { execArgv: [], timeout: 5000, killSignal: "SIGKILL" });
+      exit = once(child, "exit");
+      const [message] = await Promise.race([once(child, "message"), exit]);
+      if (message !== "locked") throw new Error("Lock fixture exited before acquiring the lock");
+      locked = !released();
+      child.send("release");
+      if (mode === "failure") throw new Error("model failed");
+      if (mode === "tool") {
+        yield { type: "tool_call", call: { name: "step", id: "a", args: {} } };
+        return;
+      }
+      if (mode === "usage") yield { type: "metadata", model: "test", usage: { inputTokens: 9, outputTokens: 1 } };
+    }
+    yield { type: "content", delta: "done" };
+  } });
+  const outcome = await agent.dispatch(event).outcome;
+  const visibleAtFinish = released();
+  expect(await exit).toEqual([0, null]);
+  expect(locked).toBe(true);
+  expect(visibleAtFinish).toEqual({ value: "released" });
+  expect(saved()).toBeUndefined();
+  expect(executions).toBe(mode === "tool" ? 1 : 0);
+  if (mode === "failure") {
+    expect(outcome).toMatchObject({ kind: "failed", reason: "model" });
+    expect(status(agent)).toBe("ready");
+  } else {
+    expect(outcome.kind).toBe("spoke");
+    expect(store.acceptedInput("c", "first")).toMatchObject({ state: "spoke", toolPipelineStarted: mode === "tool" });
+    if (mode === "usage") expect(store.loadConversationUsage("c")).toMatchObject({ inputTokens: 9 });
+  }
+}, 15_000);
 
 it.each(["silent", "spoke"])("checks ownership before %s commit and its callbacks", async mode => {
   let calls = 0, commits = 0;

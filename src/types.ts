@@ -332,7 +332,7 @@ export interface SqlHandle {
   run(sql: string, ...params: SqlValue[]): { changes: number; lastInsertRowid: number | bigint };
   get(sql: string, ...params: SqlValue[]): SqlRow | undefined;
   all(sql: string, ...params: SqlValue[]): SqlRow[];
-  /** Nested transactions use savepoints. */
+  /** Acquire write ownership before the first read (SQLite BEGIN IMMEDIATE). Nested calls use savepoints. */
   transaction<T>(fn: () => T): T;
 }
 

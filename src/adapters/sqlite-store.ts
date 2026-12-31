@@ -232,7 +232,7 @@ function sqlHandle(db: Database.Database): SqlHandle {
     },
     get(sql, ...params) { return db.prepare(sql).get(...params) as SqlRow | undefined; },
     all(sql, ...params) { return db.prepare(sql).all(...params) as SqlRow[]; },
-    transaction(fn) { return db.transaction(fn)(); },
+    transaction(fn) { return db.transaction(fn).immediate(); },
   };
 }
 

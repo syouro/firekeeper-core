@@ -112,7 +112,11 @@ IDs and writes made through that store. SQLite table ownership checks are
 case-insensitive. Changing a table outside the declaration fails the migration.
 
 Custom stores must implement synchronous `sql.transaction` with rollback and
-nested savepoints. Inside `mount()`, use `ctx.storage.sql` for SQL work.
+nested savepoints. The outer transaction must acquire write ownership before
+its first read (SQLite `BEGIN IMMEDIATE`). Upgrading a read transaction to a
+write can fail immediately even with a busy timeout.
+
+Inside `mount()`, use `ctx.storage.sql` for SQL work.
 Let the kernel own the transaction. Never issue raw `BEGIN` or `COMMIT`,
 or write to the same SQLite file through a separate connection. A second
 writer can block on the startup transaction and its writes would fall
