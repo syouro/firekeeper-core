@@ -18,11 +18,16 @@ export class ConversationUsages {
   }
 
   set(conversation: string, usage: ConversationUsage | undefined): void {
-    this.values.set(conversation, usage && { ...usage });
-    try { this.store.saveConversationUsage(conversation, usage); }
+    try { this.setOrThrow(conversation, usage); }
     catch (error) { this.report(error); }
   }
 
+  // A guarded write must let the transaction see the original error before reporting it.
+  setOrThrow(conversation: string, usage: ConversationUsage | undefined): void {
+    this.values.set(conversation, usage && { ...usage });
+    this.store.saveConversationUsage(conversation, usage);
+  }
+
   forget(conversation: string): void { this.values.delete(conversation); }
-  private report(error: unknown): void { report(this.onError, { hook: "compress.usage", at: "onCompress", error }); }
+  report(error: unknown): void { report(this.onError, { hook: "compress.usage", at: "onCompress", error }); }
 }

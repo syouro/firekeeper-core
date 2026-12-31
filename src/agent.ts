@@ -642,7 +642,12 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
               openingObserved = true;
             }
             const latest = { ...metadata.usage, updatedAt: plugs.clock.now() };
-            writeAttempt(state.accepted, () => usages.set(event.conversation, latest));
+            try {
+              writeAttempt(state.accepted, () => usages.setOrThrow(event.conversation, latest));
+            } catch (error) {
+              if (error instanceof SupersededAttempt) throw error;
+              usages.report(error);
+            }
           }
           stream.push(metadata);
           continue;

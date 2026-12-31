@@ -30,6 +30,30 @@ it("文件库保持默认锁等待时间，可在构造时设为 0 或自定义�
   }
 });
 
+it("reports a rolled-back usage write once and still commits the reply", async () => {
+  const store = open(":memory:");
+  const errors: unknown[] = [];
+  const agent = createAgent({ turnKinds: { chat: {} } }, {
+    store, clock: new FrozenClock(1), onHookError(info) { errors.push(info); },
+    model: { async *stream() {
+      yield { type: "metadata", model: "test", usage: { inputTokens: 9, outputTokens: 1 } };
+      yield { type: "content", delta: "done" };
+    } },
+  });
+  try {
+    store.sql.exec(`
+      CREATE TEMP TRIGGER reject_usage BEFORE INSERT ON conversation_usage
+      BEGIN SELECT RAISE(ROLLBACK, 'usage rejected'); END;
+    `);
+    const outcome = await agent.dispatch({ id: "first", conversation: "c", turnKind: "chat", source: "test",
+      input: { text: "hello" }, by: "user", reply: { to: "inline" } }).outcome;
+    expect(outcome).toMatchObject({ kind: "spoke", text: "done", usage: { inputTokens: 9 } });
+    expect(store.acceptedInput("c", "first")?.state).toBe("spoke");
+    expect(store.loadConversationUsage("c")).toBeUndefined();
+    expect(errors).toMatchObject([{ hook: "compress.usage", at: "onCompress", error: { message: "usage rejected" } }]);
+  } finally { await agent.close(); }
+});
+
 it("无效 busyTimeoutMs 在建库前被拒绝", () => {
   const path = join(dir, "invalid.db");
   for (const busyTimeoutMs of [-1, 1.5, NaN, Infinity, 2147483648, Number.MAX_SAFE_INTEGER + 1, "0", null]) {

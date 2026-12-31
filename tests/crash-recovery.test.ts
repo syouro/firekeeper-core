@@ -193,8 +193,10 @@ it.each(["tool", "spoke", "failure", "usage"])("does not write or run a tool aft
     }
     yield { type: "content", delta: "late reply" };
   } });
-  const outcome = await agent.dispatch(event).outcome;
+  const turn = agent.dispatch(event);
+  const outcome = await turn.outcome;
   expect(winnerMarker).toBeDefined();
+  for await (const chunk of turn.stream) expect(chunk.type).not.toBe("metadata");
   expect(executions).toBe(0);
   expect(outcome).toMatchObject({ kind: "failed", reason: "invalid", error: expect.stringContaining("no longer owns") });
   expect(saved()).toBe(winnerMarker);
