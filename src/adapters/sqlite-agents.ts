@@ -4,10 +4,21 @@ import type { Warn } from "../warnings.js";
 // Share the adapter's file identity without importing the optional SQLite driver in the kernel.
 export const sqliteFiles = new WeakMap<AgentStore, string>();
 const active = new Map<string, number>();
+const sharedStores = new WeakMap<AgentStore, number>();
 
-export function trackSqliteAgent(store: AgentStore, warn: Warn): (() => void) | undefined {
+// A local check cannot establish ownership across processes. The host must do that.
+export function hasSingleLocalAgent(store: AgentStore): boolean {
   const file = sqliteFiles.get(store);
-  if (!file) return;
+  return (file ? active.get(file) : sharedStores.get(store)) === 1;
+}
+
+export function trackSqliteAgent(store: AgentStore, warn: Warn): () => void {
+  const file = sqliteFiles.get(store);
+  if (!file) {
+    // Shared :memory: and custom stores retain their existing no-warning behavior.
+    sharedStores.set(store, (sharedStores.get(store) ?? 0) + 1);
+    return () => { sharedStores.set(store, sharedStores.get(store)! - 1); };
+  }
   const count = active.get(file) ?? 0;
   active.set(file, count + 1);
   if (count) warn({

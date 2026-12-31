@@ -1,4 +1,5 @@
 import { conversationInfo, newConversationId, type ForkDeps } from "./conversations.js";
+import { invalidateEditedRetry } from "./accepted-input.js";
 import { hasInheritedRecap } from "./summary.js";
 import type { ConversationHistoryEditor, TimelineEntry } from "./types.js";
 
@@ -81,6 +82,7 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
       }
       store.updateMessagePayload(conversation, id, JSON.stringify(updated));
       store.expireRetryForMessage(conversation, id);
+      invalidateEditedRetry(store, conversation, [id]);
       changed();
     },
     deleteMessages(ids) {
@@ -100,8 +102,12 @@ export function historyEditor(deps: ForkDeps, conversation: string, changed: () 
       if (ids) {
         const expanded = new Set(ids);
         for (const id of ids) for (const linked of links.get(id) ?? []) expanded.add(linked);
+        invalidateEditedRetry(store, conversation, expanded);
         store.deleteMessages(conversation, [...expanded]);
-      } else store.deleteMessages(conversation);
+      } else {
+        invalidateEditedRetry(store, conversation);
+        store.deleteMessages(conversation);
+      }
       changed();
     },
     invalidateSummary(revisions) {

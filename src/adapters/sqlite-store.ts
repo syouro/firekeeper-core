@@ -455,10 +455,12 @@ export class SqliteStore implements AgentStore {
 
   updateAcceptedInput(conversation: string, id: string, state: AcceptedInputState): void {
     checkInputState(state);
+    // No later attempt or stale finalizer may erase evidence of a started tool.
+    const started = Number(state.toolPipelineStarted);
     const result = this.db.prepare(`UPDATE accepted_inputs SET last_event_id = ?, state = ?, failure_reason = ?,
-      tool_pipeline_started = ? WHERE conversation_id = ? AND input_id = ?`)
-      .run(state.lastEventId, state.state, state.failureReason ?? null, Number(state.toolPipelineStarted), conversation, id);
-    if (result.changes !== 1) throw new Error("Accepted input not found");
+      tool_pipeline_started = ? WHERE conversation_id = ? AND input_id = ? AND tool_pipeline_started <= ?`)
+      .run(state.lastEventId, state.state, state.failureReason ?? null, started, conversation, id, started);
+    if (result.changes !== 1) throw new Error("Accepted input not found or tool pipeline already started");
   }
 
   updateMessagePayload(conversation: string, id: number, payload: string): void {
@@ -476,8 +478,9 @@ export class SqliteStore implements AgentStore {
   }
 
   expireRetryForMessage(conversation: string, id: number): void {
-    this.db.prepare(`UPDATE accepted_inputs SET failure_reason = 'invalid'
-      WHERE conversation_id = ? AND message_id = ? AND state = 'failed' AND failure_reason = 'model'`)
+    this.db.prepare(`UPDATE accepted_inputs SET state = 'failed', failure_reason = 'invalid'
+      WHERE conversation_id = ? AND message_id = ? AND tool_pipeline_started = 0
+        AND (state = 'active' OR (state = 'failed' AND failure_reason = 'model'))`)
       .run(conversation, id);
   }
 

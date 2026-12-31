@@ -344,6 +344,17 @@ Streamed text is provisional until `turn.outcome` settles to `spoke`, `silent`,
 `gated` or `failed`. Pass `{ stream: false }` as the second argument to
 `dispatch` if you only need the outcome.
 
+Before recovering a crashed turn, ensure **exclusive ownership of the store**.
+Confirm the old process has exited and keep other workers out for the agent's
+lifetime. The local duplicate check cannot detect other processes. For a
+user's inline input, call `agent.inputRetryStatus(conversation, originalId,
+lastEventId, source, turnKind)`. If it returns `"ready"`, explicitly dispatch
+the same input with a fresh event ID and `{ retryOf: originalId }`. The kernel
+reuses the committed context. Crash recovery requires a marker written after
+context assembly and before the first model request. Starting the tool pipeline
+removes eligibility, including while awaiting confirmation. Older unmarked
+active inputs remain ineligible. Ordinary model failures can still be retried.
+
 `ToolConfirmer` returns an in-memory Promise. On cancellation the confirmer
 should resolve to `"interrupted"`. Treat approvals still pending at restart
 as interrupted. The kernel cannot resume them or record a decision after a crash.

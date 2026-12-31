@@ -32,7 +32,7 @@ import { ConversationUsages } from "./conversation-usage.js";
 import { AuxiliaryRunner, addModelUsage } from "./auxiliary.js";
 import { randomUUID } from "node:crypto";
 import { report } from "./hooks.js";
-import { inputDigest, inputRef, readRetryStatus, retryInput } from "./accepted-input.js";
+import { clearRetryMarker, inputDigest, inputRef, markRetryReady, readRetryStatus, retryInput } from "./accepted-input.js";
 import { historyEditor } from "./history-editor.js";
 import { checkInputContext, resolveInputContext } from "./input-context.js";
 import { applyModelView, planModelViews } from "./model-view.js";
@@ -233,6 +233,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
   const forkDeps = { store: plugs.store, timeline, slots, clock: plugs.clock, usages, summaryLifecycles: assembly.summaryLifecycles };
   const deliveryDeps = { store: plugs.store, timeline, clock: plugs.clock };
   const lifecycle = new AgentLifecycle();
+  const instance = randomUUID();
   const cleanup = assembly.lifecycle;
   // 开关读一次给整轮调度用：listTimers 每行都要问。
   const liveOwners = () => { const live = switches.live(); return (owner: string) => live.mechanism(owner); };
@@ -301,7 +302,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
     const digest = accepts || retryOf !== undefined ? inputDigest(event.input, imagePolicy) : undefined;
     if (accepts && plugs.store.acceptedInput(event.conversation, event.id)) throw new TurnError("invalid", "This conversation has already accepted event.id");
     const retry = retryOf === undefined ? undefined
-      : retryInput(plugs.store, event, retryOf, digest as string, timeline, imagePolicy);
+      : retryInput(plugs.store, event, retryOf, digest as string, timeline, imagePolicy, instance);
     // deliver / record：输入是发起方渲染的注记、工具轮之后接不上用户的下一句，只落最后那条回复。
     const lands = reply.to === "deliver" || reply.to === "record" ? reply : undefined;
     // 已经落地过的不调模型，也不跑 gate 与会话加载；落地时照旧再查一次，防并发的两轮。
@@ -370,10 +371,16 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
     }
 
     if (retry) {
-      retryInput(plugs.store, event, retry.id, digest as string, timeline, imagePolicy);
-      const active: AcceptedInputRow = { ...retry, state: "active", failureReason: undefined, lastEventId: event.id };
-      commit(() => plugs.store.updateAcceptedInput(event.conversation, retry.id, active));
-      state.accepted = active;
+      state.accepted = commit(() => plugs.store.sql.transaction((): AcceptedInputRow => {
+        const current = retryInput(plugs.store, event, retry.id, digest as string, timeline, imagePolicy, instance);
+        if (current.lastEventId !== retry.lastEventId || current.messageId !== retry.messageId) {
+          throw new TurnError("invalid", "The input attempt changed during retry");
+        }
+        const active = { ...current, state: "active" as const, failureReason: undefined, lastEventId: event.id };
+        clearRetryMarker(plugs.store, event.conversation);
+        plugs.store.updateAcceptedInput(event.conversation, retry.id, active);
+        return active;
+      }));
     }
 
     // 一个回合可能多次调用模型，结局里的用量要覆盖整轮，而不只是收尾那一次。
@@ -458,6 +465,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
           turnKind: event.turnKind, inputDigest: digest as string, lastEventId: event.id, state: "active", toolPipelineStarted: false,
         };
         plugs.store.insertAcceptedInput(row);
+        clearRetryMarker(plugs.store, event.conversation);
         return row;
       }));
       state.accepted = accepted;
@@ -504,6 +512,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
         plugs.store.updateMessagePayload(event.conversation, accepted.messageId, inputPayload());
         timeline.appendTurn(event.conversation, turnImages().rows.slice(1), origin, { toolOutcomes: outcomes });
         plugs.store.updateAcceptedInput(event.conversation, accepted.id, { ...accepted, state: kind, failureReason: undefined });
+        clearRetryMarker(plugs.store, event.conversation);
       });
     };
     const imagesOf = (): { images?: { unsent: UnsentImage[] } } => {
@@ -590,6 +599,11 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
         );
         return projection.messages;
       };
+      // Only fully assembled inputs can resume. Retries reuse the committed input context.
+      if (round === 0 && state.accepted) {
+        const accepted = state.accepted;
+        commit(() => markRetryReady(plugs.store, accepted, instance, plugs.clock.now()));
+      }
       for await (const chunk of turnModels.stream(
         { messages: projectFor, system, ...(cacheBreaks ? { cacheBreaks } : {}),
           tools: available, signal: event.signal, turnKind: event.turnKind },
@@ -659,7 +673,10 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
         event.signal?.throwIfAborted();
         if (state.accepted && !state.accepted.toolPipelineStarted) {
           const started = { ...state.accepted, toolPipelineStarted: true };
-          commit(() => plugs.store.updateAcceptedInput(event.conversation, started.id, started));
+          commit(() => plugs.store.sql.transaction(() => {
+            plugs.store.updateAcceptedInput(event.conversation, started.id, started);
+            clearRetryMarker(plugs.store, event.conversation);
+          }));
           state.accepted = started;
           event.signal?.throwIfAborted();
         }
@@ -822,7 +839,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
     },
     timeline: timeline.reader(),
     inputRetryStatus(conversation, input, attempt, source, turnKind) {
-      return readRetryStatus(plugs.store, timeline, conversation, input, attempt, source, turnKind, imageSettings.current());
+      return readRetryStatus(plugs.store, timeline, conversation, input, attempt, source, turnKind, imageSettings.current(), instance);
     },
     editHistory(conversation, change) {
       return lifecycle.operation(async () => {
@@ -1080,6 +1097,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
                     timeline.appendTurn(event.conversation, rounds.rows, origin, { toolOutcomes: rounds.toolOutcomes });
                   }
                   plugs.store.updateAcceptedInput(event.conversation, accepted.id, { ...accepted, state: "failed", failureReason });
+                  clearRetryMarker(plugs.store, event.conversation);
                 });
               } catch (finishError) {
                 result = failureOf(new Error(`Failed to finalize input: ${errorText(finishError)}. Original error: ${errorText(error)}`));

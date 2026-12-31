@@ -179,6 +179,25 @@ registry. In-memory databases are exempt, even when two agents share the
 same `:memory:` store object. Await `agent.close()` to release the registration
 before starting a replacement, then close the old store if it is no longer used.
 
+### Retrying an interrupted input
+
+Hold exclusive ownership across startup and operation, for example with a
+supervisor that verifies the previous worker exited and prevents overlap.
+For a crashed user/inline turn, a new instance can explicitly retry the latest
+input after context assembly and before any tool pipeline started. A session
+marker identifies the accepted input, message, last attempt and instance.
+Another local agent on the same SQLite file or shared store object blocks
+this recovery. A different instance ID alone cannot prove a process died.
+
+Check `inputRetryStatus` and dispatch with a fresh ID and `retryOf` as described
+in [the reference](reference.md#reliability--accounting). The kernel checks
+again after gates and consumes the marker in the claim transaction. It reuses
+committed input context without rerunning resolvers. A crash before the marker
+is written, an edit to the input or attached context, or a tool start prevents
+this recovery. Ensure gates and model requests tolerate another attempt.
+Custom stores must include session KV operations in the same transactions as
+accepted inputs and history edits, and preserve the tool-start flag once set.
+
 If the native binding is missing after installation, check Node compatibility,
 `npm config get ignore-scripts` and the install log. On npm versions with
 [install-script approvals](https://docs.npmjs.com/cli/commands/npm-install-scripts/),

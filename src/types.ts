@@ -458,9 +458,11 @@ export interface AgentStore {
   updateKind(conversation: string, ids: number[], kind: string): void;
   acceptedInput(conversation: string, id: string): AcceptedInputRow | undefined;
   insertAcceptedInput(row: AcceptedInputRow): void;
+  /** Once toolPipelineStarted is true it must stay true for this input. */
   updateAcceptedInput(conversation: string, id: string, state: AcceptedInputState): void;
   updateMessagePayload(conversation: string, id: number, payload: string): void;
   deleteMessages(conversation: string, ids?: readonly number[]): void;
+  /** Invalidate active and failed/model attempts before tool start on history edits. */
   expireRetryForMessage(conversation: string, id: number): void;
 
   readonly sql: SqlHandle;
@@ -1608,7 +1610,7 @@ export interface DispatchOptions {
   acceptSpeaker?: () => Speaker;
   /** Store tool execution outcomes for inline receipts. */
   recordToolOutcomes?: true;
-  /** Original accepted event id in the same conversation. Give this attempt a new event id. */
+  /** Original accepted event id in the same conversation. Use a fresh event id and exclusive store ownership. */
   retryOf?: string;
   diagnosticParentEventId?: string;
   /** Pass false for outcome only. Bounded buffering is enabled by default. */

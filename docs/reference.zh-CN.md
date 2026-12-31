@@ -317,6 +317,14 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 最终以 `turn.outcome` 的 `spoke`、`silent`、`gated` 或 `failed` 为准。
 只需要最终结果时，把 `{ stream: false }` 作为 `dispatch` 的第二个参数。
 
+崩溃后重试前，宿主必须确认旧进程已退出，并在实例的整个生命周期内**独占存储**。
+本地实例检查无法发现其他进程。对用户的 inline 输入，先调用
+`agent.inputRetryStatus(conversation, originalId, lastEventId, source, turnKind)`。
+返回 `"ready"` 时，用新的事件 ID、相同输入和 `{ retryOf: originalId }` 显式重试。
+内核复用已提交的上下文。崩溃恢复需要上下文装配完成、首次模型请求发出前写入的标记。
+一旦进入工具管线（包括等待确认），重试资格即失效。旧版未标记的 active 输入仍不可重试。
+普通模型失败沿用原有重试规则。
+
 `ToolConfirmer` 返回的 Promise 只存在于内存。收到取消信号时，确认器应返回
 `"interrupted"`。重启后仍挂起的审批应按中断处理。进程崩溃后，核无法补记决定或恢复等待。
 确认器抛错或返回的 Promise 被拒绝时，工具不会执行，原始异常只交给宿主的 `onHookError`。
