@@ -12,9 +12,9 @@ export function crashJournal(turnKinds, summarize = () => "") {
       function recover(conversation) {
         const saved = kv.get("pending", conversation);
         if (saved === undefined) return;
-        // A final reply might have committed just before afterTurn. Require fresh event IDs.
+        // A reply or an interrupted tool batch can already be committed. Require fresh event IDs.
         const committed = saved.finalKind && timeline.list(conversation, { after: saved.after }).some(row =>
-          row.origin?.event === saved.eventId && row.kind === saved.finalKind && !row.message.toolCalls?.length);
+          row.origin?.event === saved.eventId && row.kind === saved.finalKind);
         if (!committed) {
           timeline.append(conversation, {
             kind: "journal.notice", origin: { by: "system", source: "journal", event: saved.eventId },
@@ -39,9 +39,9 @@ export function crashJournal(turnKinds, summarize = () => "") {
           } },
           { id: "journal.call", at: "aroundTool", kind: "gate", turnKinds, async run({ event, call, next }) {
             const turn = turns.get(event);
-            const pending = kv.get("pending", event.conversation);
-            if (pending !== undefined && pending.id !== turn?.id) throw new Error("Unreconciled tool journal");
             if (!turn) return next(); // Direct host tools have no dispatch lifecycle.
+            const pending = kv.get("pending", event.conversation);
+            if (pending !== undefined && pending.id !== turn.id) throw new Error("Unreconciled tool journal");
             if (!turn.calls.length) turn.after = timeline.list(event.conversation, { limit: 1 })[0]?.id ?? 0;
             const item = { name: call.name };
             turn.calls.push(item); // Call IDs can repeat in later batches.

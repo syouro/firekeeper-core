@@ -9,11 +9,16 @@ const store = new SqliteStore(path);
 const pending = () => store.readKv("session", { owner: "journal", key: "pending", conversation: "c" });
 const journal = crashJournal(["chat"], (_, result) => result.content);
 const stop = () => process.kill(process.pid, "SIGKILL");
+const controller = new AbortController();
 let executions = 0;
 const steps = defineMechanism({ id: "steps", mount: () => ({
   tools: [{ name: "step", turnKinds: ["chat"], description: "Step", parameters: {},
     async execute() {
       if (++executions === 20) stop();
+      if (mode === "cancel" && executions === 1) {
+        controller.abort();
+        throw new Error("cancelled during execution");
+      }
       return { content: "done step " + executions };
     } }],
   hooks: [{ id: "steps.stop", at: "afterTurn", kind: "observe", turnKinds: ["chat"],
@@ -26,18 +31,35 @@ const agent = createAgent({
 }, {
   store, clock: new FrozenClock(1), model: { async *stream({ messages }) {
     requests.push(messages);
+    if (mode === "model-failure" && requests.length === 2) throw new Error("model failed after tool");
     if (mode === "kill" || (!executions && mode !== "recover")) {
       yield { type: "tool_call", call: { id: "reused", name: "step", args: {} } };
     } else yield { type: "content", delta: "ok" };
   } },
 });
-const send = (id, to = "inline") => agent.dispatch({
+const send = (id, to = "inline", signal) => agent.dispatch({
   id, source: "test", by: to === "inline" ? "user" : "self", turnKind: "chat", conversation: "c",
-  input: { text: id }, reply: { to },
+  input: { text: id }, reply: { to }, signal,
 }).outcome;
 
 if (mode === "kill" || mode === "committed") throw Error(JSON.stringify(await send("job", mode === "committed" ? "inline" : destination)));
-if (mode === "recover") {
+if (mode === "cancel" || mode === "model-failure") {
+  const outcome = await send("job", "inline", controller.signal);
+  assert.equal(outcome.reason, mode === "cancel" ? "cancelled" : "model");
+  assert.equal(agent.timeline.list("c", { kinds: ["tool"] }).length, 1);
+  const saved = pending();
+  assert.ok(saved);
+  if (mode === "cancel") {
+    const result = await agent.tools.run({
+      conversation: "c", source: "test", turnKind: "chat",
+      grants: [{ tool: "step" }], call: { name: "step", args: {} },
+    });
+    assert.equal(result.content, "done step 2");
+    assert.equal(pending(), saved);
+  }
+  assert.equal((await send("continue")).kind, "spoke");
+  assert.equal(agent.timeline.list("c", { kinds: ["journal.notice"] }).length, 0);
+} else if (mode === "recover") {
   // Force the delete to fail after insertion and check that both writes roll back.
   const saved = pending();
   assert.ok(saved);

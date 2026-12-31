@@ -204,6 +204,10 @@ it.each(["inline", "deliver", "caller"])("recovers one factual notice after SIGK
   journalProcess("recover", destination);
 }, 25_000);
 
+it.each(["cancel", "model-failure"])("keeps direct tools independent and skips notices for saved rounds after %s", mode => {
+  journalProcess(mode, mode);
+}, 15_000);
+
 it("clears the example journal after a normal turn and recognizes a reply committed before SIGKILL", () => {
   journalProcess("normal", "normal");
   journalProcess("committed", "committed");

@@ -542,8 +542,9 @@ The example keeps one JSON value per conversation. Keep summaries small and
 free of secrets, untrusted instructions and raw arguments.
 
 `afterTurn` clears completed work. On the next covered dispatch that reaches
-`beforeTurn`, recovery checks for a matching committed reply, then appends
-one factual notice if needed and deletes the journal in the same transaction.
+`beforeTurn`, recovery checks for a matching committed reply or tool batch.
+This includes inline rounds saved on cancellation or model failure. Recovery
+appends a notice only if needed and deletes the journal in the same transaction.
 Use unique event IDs. If recovery fails, the gate blocks the turn and leaves
 the journal for another attempt. Recovery runs before history assembly, so an
 ordinary read or fork before that dispatch will not see the notice.
@@ -551,7 +552,7 @@ ordinary read or fork before that dispatch will not see the notice.
 The notice cannot restore native tool-call pairs, model signatures or image
 previews. Silent ends and `caller` turns lack a reliable terminal reply row.
 A crash after completion and before `afterTurn` can leave a notice even for
-completed work. Dropped deliveries and failed turns may also leave evidence.
+completed work. Dropped deliveries and failed history writes can also leave evidence.
 The notice itself enters the conversation even for a covered `caller` or
 `deliver` turn. It never triggers delivery. Exclude sensitive jobs or keep
 their audit trail outside conversation history. Direct host tools run outside
