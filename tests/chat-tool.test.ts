@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { compileFixture, compileHookTimeout } from "./compile-fixture.js";
 
 let root: string;
 beforeAll(() => {
@@ -11,10 +11,8 @@ beforeAll(() => {
   root = mkdtempSync("dist/example-test-");
   copyFileSync("package.json", join(root, "package.json"));
   copyFileSync("examples/chat-tool.mjs", join(root, "chat-tool.mjs"));
-  const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-  execFileSync(process.execPath, [tsc, "-p", "tsconfig.build.json", "--noCheck", "--declaration", "false",
-    "--outDir", join(root, "dist")]);
-}, 45_000);
+  compileFixture("tsconfig.build.json", join(root, "dist"));
+}, compileHookTimeout);
 
 afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 

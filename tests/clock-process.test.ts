@@ -1,17 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { compileFixture, compileHookTimeout } from "./compile-fixture.js";
 
 let out: string;
 beforeAll(() => {
   // 子进程直接用 Node 执行本次源码，避免依赖已有构建或测试执行器自身的活动句柄。
   mkdirSync("dist", { recursive: true });
   out = mkdtempSync("dist/clock-test-");
-  const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-  execFileSync(process.execPath, [tsc, "-p", "tsconfig.json", "--noCheck", "--outDir", out]);
-}, 30_000);
+  compileFixture("tests/fixtures/tsconfig.clock.json", out);
+}, compileHookTimeout);
 
 afterAll(() => {
   if (out) rmSync(out, { recursive: true, force: true });
