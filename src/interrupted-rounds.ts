@@ -23,7 +23,7 @@ export function interruptedRounds(
     // 已进入管线的调用不能说成没执行：钩子、确认或工具本身可能已经生效。
     const hasStarted = started.has(call.id);
     const key = hasStarted ? "tools.outcomeUnknown" : "tools.notRun";
-    const message: Message = { role: "tool", toolCallId: call.id, content: prompts.get(key) };
+    const message: Message = { role: "tool", toolCallId: call.id, elided: false, content: prompts.get(key) };
     outcomes?.set(message, hasStarted ? "unknown" : "not_run");
     rounds.push(message);
   }

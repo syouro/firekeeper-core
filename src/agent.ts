@@ -516,7 +516,10 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
       agentId: id, conversation: event.conversation, turnKind: event.turnKind, clock: plugs.clock, prompts, signal: event.signal,
       fork: options => {
         // 这一批的 assistant 行原样带过去：前面的调用已有结果，这次与后面的补占位，分支里没有悬空调用。
-        const placeholders: Message[] = batch.slice(index).map((call, offset) => ({ role: "tool", toolCallId: call.id, content: prompts.get(offset === 0 ? "fork.here" : "fork.notRun") }));
+        const placeholders: Message[] = batch.slice(index).map((call, offset) => ({
+          role: "tool", toolCallId: call.id, elided: false,
+          content: prompts.get(offset === 0 ? "fork.here" : "fork.notRun"),
+        }));
         const tail = messages.slice(turnBase);
         return forkView(forkDeps, event.conversation, options, {
           messages: [

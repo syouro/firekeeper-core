@@ -1,3 +1,4 @@
+import { PROMPTS_EN } from "../src/prompts/en.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { SqliteStore } from "../src/adapters/sqlite.js";
 import { SystemClock } from "../src/clock.js";
@@ -753,4 +754,31 @@ it.each(["default", "custom", "gate abort", "gate failure"])("preserves cancella
     if (mode !== "custom") expect(error.name).toBe("AbortError");
   }
   expect(execute).toHaveBeenCalledTimes(mode.startsWith("gate") ? 0 : 1);
+});
+
+it.each([1, 100])("keeps interruption and branch notices across turns with autoMinChars=%i", async autoMinChars => {
+  const controller = new AbortController();
+  let count = 0;
+  const s = setup([], {
+    manifest: { offload: { autoMinChars } },
+    batches: [[call("done"), call("active"), call("later")]],
+    tool: { async execute(_, ctx) {
+      if (++count === 1) return { content: "x".repeat(101) };
+      ctx.fork({ id: "branch" });
+      controller.abort();
+      throw new Error("stopped");
+    } },
+  });
+  expect((await s.send({ signal: controller.signal })).outcome).toMatchObject({ kind: "failed", reason: "cancelled" });
+  for (const [conversation, here, later] of [
+    ["demo", "tools.outcomeUnknown", "tools.notRun"],
+    ["branch", "fork.here", "fork.notRun"],
+  ] as const) {
+    for (const id of ["next", "again"]) {
+      expect((await s.send({ conversation, id })).outcome.kind).toBe("spoke");
+      expect(s.requests.at(-1)!.filter(m => m.role === "tool").map(m => [m.toolCallId, m.content])).toEqual([
+        ["done", PROMPTS_EN["tools.elidedResult"]], ["active", PROMPTS_EN[here]], ["later", PROMPTS_EN[later]],
+      ]);
+    }
+  }
 });
