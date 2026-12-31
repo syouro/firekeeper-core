@@ -3,6 +3,56 @@
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Include short Git commit hashes for key changes in each release.
 
+## [0.4.1] - 2026-12-31
+
+[v0.4.0..v0.4.1](https://github.com/syouro/firekeeper-core/compare/v0.4.0..v0.4.1)
+
+### Fixed
+
+- `35b6c40`, `9d3b34d` — With **exclusive ownership of the store**, a replacement
+  agent can explicitly retry an interrupted inline user input with `retryOf`.
+  Recovery requires a marker written after input context assembly and before
+  the first model request. Starting the tool pipeline ends eligibility.
+  Transactional ownership checks prevent superseded attempts from starting
+  tools, writing usage or finalizing the input.
+- `220d2fb` — Outermost SQLite `sql.transaction` calls now use `BEGIN IMMEDIATE`
+  so a short external write lock can clear within the busy timeout. This fixes
+  immediate `SQLITE_BUSY` failures during ownership checks and a 0.4.0 bug
+  affecting `deliver` with `onceKey`. Even read-only mechanism callbacks passed
+  to `sql.transaction` acquire write ownership up front. Nested calls still
+  use savepoints.
+- `4d4e07e` — A rolled-back usage write reports the original error once and
+  lets the turn continue. Superseded attempts still stop.
+- `e0af411` — Interruption notices (`tools.outcomeUnknown`, `tools.notRun`)
+  and fork placeholders (`fork.here`, `fork.notRun`) now set `elided: false`
+  so `offload.autoMinChars` keeps them visible even at low thresholds.
+
+### Storage and upgrades
+
+No SQLite schema migration is required. **Custom `AgentStore` implementations**
+must preserve these guarantees.
+
+- `sql.transaction` must acquire write ownership before its first read.
+- `updateAcceptedInput` must never clear `toolPipelineStarted` once set.
+- On history edits, `expireRetryForMessage` must also expire stale pre-tool
+  `active` inputs by setting `state = "failed"` and `failure_reason = "invalid"`
+  together. Leave inputs that started the tool pipeline untouched.
+
+### Examples and documentation
+
+- `d31fc06`, `888f94b` — [Crash journal example](examples/crash-journal.mjs)
+  records tool intent and receipts and recovers a factual notice after a
+  crash. The [mechanism guide](docs/mechanisms.md) covers journal limits,
+  subprocess isolation for hung tools, host shutdown deadlines and how to
+  describe pending `onSpokeCommit` writes before the reply commits.
+- `a5a0a51` — JSDoc, reference docs and cross-conversation tests clarify
+  that delivery and timeline writes share one store-wide `onceKey` namespace.
+
+### Tests
+
+- `bc52131` — Fixture compiler subprocesses now have a timeout with `SIGKILL`.
+  The `clock-process` build compiles only its fixture and dependencies.
+
 ## [0.4.0] - 2026-12-26
 
 [v0.3.2..v0.4.0](https://github.com/syouro/firekeeper-core/compare/v0.3.2..v0.4.0)
