@@ -371,6 +371,14 @@ For `deliver`, `record` and `delivery.post`, use
 the target conversation gains a user row after dispatch or post. A message
 in another chat still cancels a store-wide `guard: "since-wake"` delivery.
 
+`onceKey` is unique across the entire store for `deliver`, `record`,
+`delivery.post` and mechanism `timeline.append`, regardless of guard scope.
+For per-conversation keys use `${conversation}:${key}` with an unambiguous
+separator, or `JSON.stringify([conversation, key])`. Deleting the owning
+message or conversation frees the key. Check `outcome.delivered` for a
+`messageId` or `dropped` reason. A duplicate can have empty `text` or a
+full generated reply if another conversation won the race during generation.
+
 - `usage: null` and absent cache counts mean unknown. Custom ports can call
   `request.reportUsage?.(usage, modelName)` with cumulative counts. The latest
   known counts from this callback or metadata win.

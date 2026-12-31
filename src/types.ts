@@ -1501,7 +1501,10 @@ export type DeliverGuard =
   /** Check this conversation for user input after the supplied time. */
   | { userSpokeSince: number };
 
-/** Controls which messages are stored and whether the host is notified. */
+/**
+ * Controls storage and host notification. For deliver and record, onceKey is unique
+ * across the entire store, shared with delivery.post and timeline.append.
+ */
 export type Reply =
   /** Store the turn in the conversation. */
   | { to: "inline" }
@@ -1537,6 +1540,7 @@ export interface DeliveryPost {
   content: string;
   reasoning?: string;
   guard?: DeliverGuard;
+  /** Unique across the entire store, shared with deliver, record and timeline.append. */
   onceKey?: string;
 }
 

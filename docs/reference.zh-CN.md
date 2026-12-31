@@ -336,6 +336,12 @@ SQLite 运维、装配、上下文、审批、定时器和投递的详细规则�
 `deliver`、`record` 和 `delivery.post` 可以用 `guard: { since: "wake", scope: "conversation" }`。
 从发起调用到写入之间，只有目标会话新增用户行才会取消写入。`guard: "since-wake"` 仍检查整个库。
 
+`deliver`、`record`、`delivery.post` 和机制的 `timeline.append` 共用全库唯一的 `onceKey`，
+与 guard 范围无关。按会话去重时可用 `${conversation}:${key}`，分隔符可能产生歧义时用
+`JSON.stringify([conversation, key])`。删除占用该键的消息或会话后，键可复用。
+请检查 `outcome.delivered` 中的 `messageId` 或 `dropped`。重复时 `text` 可能为空，
+也可能已有完整回复，因为生成期间另一个会话可能抢先写入。
+
 - `usage: null` 表示用量未知，缺少缓存命中数也表示未知。自定义端口可以用
   `request.reportUsage?.(usage, modelName)` 上报累计值，以此回调或元数据中最后收到的有效值为准。
 - OpenAI 适配器遇到输出截断时，`onModelError` 收到的 `info.details.code` 为
