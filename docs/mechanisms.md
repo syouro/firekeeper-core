@@ -211,6 +211,10 @@ input after context assembly and before any tool pipeline started. A session
 marker identifies the accepted input, message, last attempt and instance.
 Another local agent on the same SQLite file or shared store object blocks
 this recovery. A different instance ID alone cannot prove a process died.
+If another attempt claims the same input during model I/O, the old attempt
+fails with `invalid` when it next tries to save usage, start the tool pipeline
+or finalize the input. This check cannot cancel a running model request or
+undo external effects. Exclusive ownership is still required.
 
 Check `inputRetryStatus` and dispatch with a fresh ID and `retryOf` as described
 in [the reference](reference.md#reliability--accounting). The kernel checks

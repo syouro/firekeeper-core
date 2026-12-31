@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -159,6 +160,72 @@ it("preserves ordinary failed/model retry without a marker", async () => {
   expect(status(agent)).toBe("ready");
   fail = false;
   expect((await retry(agent)).kind).toBe("spoke");
+});
+
+it.each(["tool", "spoke", "failure", "usage"])("does not write or run a tool after losing the attempt during model I/O (%s)", async mode => {
+  const path = join(root, "claim-" + mode + ".db");
+  const peer = new SqliteStore(path);
+  cleanup.push(async () => peer.close());
+  let executions = 0;
+  const steps = defineMechanism({ id: "steps", mount: () => ({
+    tools: [{ name: "step", turnKinds: ["chat"], description: "Step", parameters: {},
+      async execute() { executions++; return { content: "unexpected" }; } }],
+  }) });
+  let winnerMarker: string | undefined;
+  let writesBefore: unknown;
+  const { agent, store, saved } = open(path, { mechanisms: [steps] }, { async *stream() {
+    if (!winnerMarker) {
+      // Simulate the claim and subsequent marker of a replacement process on a separate connection.
+      const value = JSON.stringify({ ...JSON.parse(saved()!), lastEventId: "winner", instance: randomUUID() });
+      peer.sql.transaction(() => {
+        peer.updateAcceptedInput("c", "first", { state: "active", toolPipelineStarted: false, lastEventId: "winner" });
+        peer.writeKv("session", marker, value, 3);
+      });
+      winnerMarker = value;
+      writesBefore = store.sql.get("SELECT total_changes() AS n");
+      if (mode === "failure") throw new Error("late model failure");
+      if (mode === "tool") {
+        yield { type: "tool_call", call: { name: "step", id: "a", args: {} } };
+        return;
+      }
+      if (mode === "usage") yield { type: "metadata", model: "test", usage: { inputTokens: 9, outputTokens: 1 } };
+    }
+    yield { type: "content", delta: "late reply" };
+  } });
+  const outcome = await agent.dispatch(event).outcome;
+  expect(winnerMarker).toBeDefined();
+  expect(executions).toBe(0);
+  expect(outcome).toMatchObject({ kind: "failed", reason: "invalid", error: expect.stringContaining("no longer owns") });
+  expect(saved()).toBe(winnerMarker);
+  expect(store.acceptedInput("c", "first")).toMatchObject({
+    state: "active", lastEventId: "winner", toolPipelineStarted: false,
+  });
+  expect(agent.timeline.list("c").map(r => r.kind)).toEqual(["user"]);
+  expect(store.loadConversationUsage("c")).toBeUndefined();
+  expect(store.sql.get("SELECT total_changes() AS n")).toEqual(writesBefore);
+});
+
+it.each(["silent", "spoke"])("checks ownership before %s commit and its callbacks", async mode => {
+  let calls = 0, commits = 0;
+  const steps = defineMechanism({ id: "steps", mount: () => ({
+    tools: [{ name: "step", turnKinds: ["chat"], description: "Step", parameters: {},
+      async execute(_, ctx) {
+        calls++;
+        ctx.onSpokeCommit!(() => { commits++; });
+        // Force an ownership mismatch after tool start to isolate the final transaction.
+        store.updateAcceptedInput("c", "first", { state: "active", toolPipelineStarted: true, lastEventId: "winner" });
+        return { content: "done", end: mode === "silent" ? { kind: "silent" as const } : undefined };
+      } }],
+  }) });
+  const { agent, store } = open(":memory:", { mechanisms: [steps] }, { async *stream() {
+    if (!calls) yield { type: "tool_call", call: { name: "step", id: "a", args: {} } };
+    else yield { type: "content", delta: "late reply" };
+  } });
+  expect(await agent.dispatch(event).outcome).toMatchObject({ kind: "failed", reason: "invalid" });
+  expect(calls).toBe(1);
+  expect(commits).toBe(0);
+  expect(store.acceptedInput("c", "first")).toMatchObject({ lastEventId: "winner", state: "active", toolPipelineStarted: true });
+  expect(agent.timeline.list("c").map(r => r.kind)).toEqual(["user"]);
 });
 
 it("blocks both local agents while a database has two owners and rechecks ownership after close", async () => {

@@ -354,6 +354,8 @@ reuses the committed context. Crash recovery requires a marker written after
 context assembly and before the first model request. Starting the tool pipeline
 removes eligibility, including while awaiting confirmation. Older unmarked
 active inputs remain ineligible. Ordinary model failures can still be retried.
+If a replacement claims the input while the old model request is pending,
+the old attempt loses permission to start tools or commit its reply.
 
 `ToolConfirmer` returns an in-memory Promise. On cancellation the confirmer
 should resolve to `"interrupted"`. Treat approvals still pending at restart

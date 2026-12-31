@@ -49,6 +49,10 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+class SupersededAttempt extends TurnError {
+  constructor() { super("invalid", "This attempt no longer owns the accepted input"); }
+}
+
 // afterTurn 要的东西；run 抛错时也得留着。
 interface TurnState {
   view?: TurnEventView;
@@ -266,6 +270,18 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
     queues.set(conversation, settled);
     void settled.then(() => { if (queues.get(conversation) === settled) queues.delete(conversation); });
     return result;
+  }
+
+  // A replacement may have claimed the input while the previous model request was in flight.
+  // Check in the write transaction, before callbacks, tool dispatch or marker cleanup.
+  function writeAttempt(accepted: AcceptedInputRow | undefined, write: () => void): void {
+    if (!accepted) return write();
+    plugs.store.sql.transaction(() => {
+      const current = plugs.store.acceptedInput(accepted.conversation, accepted.id);
+      if (current?.state !== "active" || current.messageId !== accepted.messageId
+        || current.lastEventId !== accepted.lastEventId) throw new SupersededAttempt();
+      write();
+    });
   }
 
   async function run(
@@ -505,7 +521,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
           { prefix, suffix, toolOutcomes: outcomes && [undefined, ...outcomes] });
         return;
       }
-      plugs.store.sql.transaction(() => {
+      writeAttempt(accepted, () => {
         if (kind === "spoke" && spokeWrites) {
           for (const write of spokeWrites) applySpokeWrite(write, plugs.store.sql);
         }
@@ -602,7 +618,7 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
       // Only fully assembled inputs can resume. Retries reuse the committed input context.
       if (round === 0 && state.accepted) {
         const accepted = state.accepted;
-        commit(() => markRetryReady(plugs.store, accepted, instance, plugs.clock.now()));
+        commit(() => writeAttempt(accepted, () => markRetryReady(plugs.store, accepted, instance, plugs.clock.now())));
       }
       for await (const chunk of turnModels.stream(
         { messages: projectFor, system, ...(cacheBreaks ? { cacheBreaks } : {}),
@@ -625,7 +641,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
               compressor?.observeInput(event.conversation, metadata.usage.inputTokens);
               openingObserved = true;
             }
-            usages.set(event.conversation, { ...metadata.usage, updatedAt: plugs.clock.now() });
+            const latest = { ...metadata.usage, updatedAt: plugs.clock.now() };
+            writeAttempt(state.accepted, () => usages.set(event.conversation, latest));
           }
           stream.push(metadata);
           continue;
@@ -672,8 +689,9 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
       for (const [index, call] of calls.entries()) {
         event.signal?.throwIfAborted();
         if (state.accepted && !state.accepted.toolPipelineStarted) {
-          const started = { ...state.accepted, toolPipelineStarted: true };
-          commit(() => plugs.store.sql.transaction(() => {
+          const accepted = state.accepted;
+          const started = { ...accepted, toolPipelineStarted: true };
+          commit(() => writeAttempt(accepted, () => {
             plugs.store.updateAcceptedInput(event.conversation, started.id, started);
             clearRetryMarker(plugs.store, event.conversation);
           }));
@@ -1082,11 +1100,11 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
             result = await run(event, stream, state, check, imagePolicy, options);
           } catch (error) {
             result = failureOf(error, state.commitFailed ? undefined : event.signal);
-            if (state.accepted && result.kind === "failed") {
+            if (state.accepted && result.kind === "failed" && !(error instanceof SupersededAttempt)) {
               const accepted = state.accepted;
               const failureReason = result.reason;
               try {
-                plugs.store.sql.transaction(() => {
+                writeAttempt(accepted, () => {
                   if (state.inputPayload) plugs.store.updateMessagePayload(event.conversation, accepted.messageId, state.inputPayload());
                   // 工具可能已经生效。提交本身失败时优先记录失败状态，避免再写一次同一批消息。
                   const keepsRounds = accepted.toolPipelineStarted && !state.commitFailed
@@ -1100,7 +1118,8 @@ function assembleAgent(manifest: AgentManifest, plugs: AgentPlugs, startup: Star
                   clearRetryMarker(plugs.store, event.conversation);
                 });
               } catch (finishError) {
-                result = failureOf(new Error(`Failed to finalize input: ${errorText(finishError)}. Original error: ${errorText(error)}`));
+                result = failureOf(finishError instanceof SupersededAttempt ? finishError
+                  : new Error(`Failed to finalize input: ${errorText(finishError)}. Original error: ${errorText(error)}`));
               }
             }
           }
